@@ -11,7 +11,9 @@
 
 ```
 seafood-miniapp/
-├── frontend/      # 微信小程序 (TypeScript + Jest)
+├── frontend/      # 原生微信小程序，保留作对照
+├── frontend-uni/  # uni-app + Vue 3 微信小程序 (Vite + Vitest)
+├── admin-ui/      # React 管理后台，构建后由后端托管
 ├── backend/       # Spring Boot 单模块 (Java + MongoDB)
 ├── openspec/      # OpenSpec changes + specs(行为契约的 SOT)
 ├── docs/          # 项目文档(设计 / Runbook / 贡献指南)
@@ -22,18 +24,26 @@ seafood-miniapp/
 
 ## 🚀 快速开始
 
-### 后端 + MongoDB(本地 Docker 拉起,推荐)
+### 本地或云端联调
+
+按[订单事务与管理后台联调指南](docs/operations/order-transactions.md)准备独立的 MongoDB 副本集、登录凭据和 JVM。原有独立 MongoDB 仍可使用，默认关闭订单事务。联调环境推荐开启事务，库存、订单和已购购物车行会一起提交或回滚。微信支付仍为模拟。
+
+新建隔离测试库使用 [单节点副本集配置](docker-compose.transactions.yml)。已有托管副本集时，按[云端连接步骤](docs/operations/order-transactions.md#连接已有托管集群)改用 [外部数据库配置](docker-compose.cloud.yml)，只启动应用。两套配置择一使用。
+
+### 管理后台
+
+在 `admin-ui/` 运行 `npm ci` 和 `npm run build`，再打包后端。启动后访问 `http://127.0.0.1:8080/admin/`。修改页面时可以用以下命令单独启动开发服务器并代理本机接口。
 
 ```bash
-docker-compose up -d
-docker-compose logs -f
-docker-compose down         # 停
-docker-compose down -v      # 停 + 清 MongoDB 数据
+cd admin-ui
+VITE_BACKEND_URL=http://127.0.0.1:8080 npm run dev -- --host 127.0.0.1
 ```
 
-启动后验收:`/actuator/health` 30 s 内 200;`curl http://localhost:8080/api/products?page=0&size=10` 返回 200 且 `totalElements > 0`(需先 `docker compose exec -T mongodb mongosh seafood --quiet < backend/seed/seed.js` 灌种子数据)。完整冒烟脚本: `backend/scripts/native-smoke.sh`。
+开发入口为 `http://127.0.0.1:5173/admin/`。在本目录执行 `npm run lint` 和 `npm test` 检查后台。[后台检查清单](docs/operations/order-transactions.md#管理后台检查清单)列出了各页面的验收重点。[浏览器联调指南](docs/operations/order-transactions.md#浏览器验收)包含测试脚本和环境要求。
 
 ### 后端测试
+
+完整 JVM 测试使用 JDK 25 和 Docker，测试库由 Testcontainers 创建。原生镜像编译和测试需要 GraalVM。
 
 ```bash
 cd backend
@@ -45,7 +55,11 @@ cd backend
 
 测试分层:example-based(JUnit 5)+ **property-based**(jqwik,Sprint 5 C4)。后者对核心 domain 不变量跑随机样本逼反例:`Product.decrementStock` 数值边界、`OrderStatus` 状态机(round-trip / 终态不可流出 / 无自环)、`Sku`/`Product` 构造校验。jqwik 引擎与 junit-platform 6 并存(spike 验证兼容)。
 
-### 前端测试
+### 小程序开发
+
+新版见 [uni-app 启动与验收说明](frontend-uni/README.md)。在 `frontend-uni/` 运行 `npm ci` 和 `npm run dev:mp-weixin`，微信开发者工具导入 `frontend-uni/dist/dev/mp-weixin`。
+
+### 原生前端测试
 
 ```bash
 cd frontend
@@ -67,12 +81,10 @@ npm test -- --coverage
 
 ## 🛠️ 技术栈
 
-版本与依赖以仓库内 SOT 文件为准,本 README 不重复:
-
-- 后端依赖: 见 [`backend/build.gradle`](backend/build.gradle) + [`backend/gradle.properties`](backend/gradle.properties)
-- 前端依赖: 见 [`frontend/package.json`](frontend/package.json)
-- 容器镜像与启动命令: 见 [`docker-compose.yml`](docker-compose.yml) + [`backend/Dockerfile`](backend/Dockerfile)
-- 运行环境(JDK / Node): 见 `.github/workflows/*.yml` 中各 step 的 `setup-*-action` 版本
+- 后端依赖见 [Gradle 构建配置](backend/build.gradle)，Gradle 版本见 [Wrapper 配置](backend/gradle/wrapper/gradle-wrapper.properties)
+- 前端依赖见 [uni-app](frontend-uni/package.json)、[管理后台](admin-ui/package.json) 和 [原生版](frontend/package.json)
+- 容器配置见 [Docker Compose](docker-compose.yml)、[原生镜像](backend/Dockerfile) 和 [JVM 镜像](backend/Dockerfile.jvm)
+- JDK 与 Node.js 的测试版本见 [CI 配置](.github/workflows/ci.yml)
 
 ## 📖 文档
 

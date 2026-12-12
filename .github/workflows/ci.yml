@@ -283,9 +283,24 @@ jobs:
       - name: Test
         working-directory: frontend
         run: npm test -- --coverage
-      - name: Build
+      - name: Build original Mini-Program if supported
         working-directory: frontend
         run: npm run build || true   # 微信小程序 CLI 在 CI 跳过
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend-uni/package-lock.json
+      - name: Test uni-app and verify WeChat pages against original routes
+        working-directory: frontend-uni
+        run: |
+          npm ci
+          npm run type-check
+          npm test
+          npm run build:mp-weixin
+          npm run verify:mp-weixin
+          VITE_MOCK_PAYMENT=true UNI_OUTPUT_DIR="$PWD/dist/mock/mp-weixin" npm run build:mp-weixin
+          npm run verify:mp-weixin -- dist/mock/mp-weixin
 
   admin-ui:
     name: Admin UI (Vitest + coverage gate)
@@ -296,11 +311,13 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 20
-      - name: Test + Coverage Gate
+      - name: Lint, test coverage and production build
         working-directory: admin-ui
         run: |
           npm ci || npm install
+          npm run lint
           npm run test:coverage
+          npm run build
 
   # Sprint 2 CI 修复 (2026-06-07):删 docker job。
   # 原 job 跑 `docker build -t seafood-backend:ci-test .`,但 Dockerfile 自 P0 #2

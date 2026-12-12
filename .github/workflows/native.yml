@@ -7,12 +7,23 @@ on:
   pull_request:
     paths:
       - 'backend/**'
+      - 'admin-ui/**'
+      - 'scripts/smoke-admin.py'
+      - 'frontend-uni/src/static/images/tabbar/home.png'
+      - 'docker-compose.transactions.yml'
+      - 'docker-compose.cloud.yml'
+      - 'docker-compose.jvm.yml'
       - 'Dockerfile'
       - 'docker-compose.yml'
       - '.github/workflows/native.yml'
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      verify_clients:
+        description: '在临时副本集上联调管理后台和 uni-app，支付使用模拟接口'
+        type: boolean
+        default: true
 
 # Sprint 2 CI 加速 (2026-06-07):新 push 立刻取消同 PR 的旧 native run。
 # 这个 workflow 单次跑 ~14min,过去观察到推一次新 commit 旧 run 还跑 2-3min 才被
@@ -32,8 +43,7 @@ permissions:
 
 # 默认 env:JWT 密钥满足 @Size(min=32);本 workflow 不引用 secrets.JWT_*,
 # 只用 secrets.GITHUB_TOKEN(GraalVM setup + ghcr.io 登录)。
-# MONGODB_URI 不在全局设 —— nativeCompile 跑 JVM 测试时不需要连 Mongo。
-# smoke step 自己声明 MONGODB_URI 并用 docker compose 的 `mongodb` service name。
+# 冒烟测试使用独立副本集，数据库 URI 由 Compose 的事务配置提供。
 # Sprint 2 CI 修复 (2026-06-08):Node.js 20 actions 已弃用(2026-09-16 升 hard error)。
 # 7 类 action 已升到 Node 24 兼容 major(checkout@v6 / cache@v5 / docker/login-action@v4
 # / codeql-action/upload-sarif@v4 / upload-artifact@v6);FORCE_JAVASCRIPT_ACTIONS_TO_NODE24
@@ -57,6 +67,19 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+
+      # Static assets are ignored by Git. Build them before the first Gradle resource task.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: admin-ui/package-lock.json
+      - name: Bundle the admin UI for Spring Boot
+        working-directory: admin-ui
+        run: |
+          npm ci
+          npm run build
+          test -s ../backend/src/main/resources/static/admin/index.html
 
       - name: Set up GraalVM JDK 25
         uses: graalvm/setup-graalvm@v1
@@ -191,18 +214,28 @@ jobs:
         with:
           sarif_file: trivy-native.sarif
 
-      - name: Smoke test (docker compose + curl + RSS)
+      - name: Prepare browser and uni-app for an optional full checkout test
+        if: github.event_name == 'workflow_dispatch' && inputs.verify_clients
+        run: |
+          npm ci --prefix frontend-uni
+          python3 -m venv "$RUNNER_TEMP/seafood-browser"
+          source "$RUNNER_TEMP/seafood-browser/bin/activate"
+          python -m pip install playwright==1.62.0
+          echo "$VIRTUAL_ENV/bin" >> "$GITHUB_PATH"
+          if command -v google-chrome >/dev/null; then
+            echo "CHROMIUM_PATH=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          else
+            python -m playwright install --only-shell chromium
+          fi
+
+      - name: Smoke test native API, admin resources and persistent uploads
         working-directory: backend
         run: bash scripts/native-smoke.sh
         env:
+          SEAFOOD_VERIFY_CLIENTS: ${{ github.event_name == 'workflow_dispatch' && inputs.verify_clients && 'true' || 'false' }}
           JWT_SECRET: ${{ env.JWT_SECRET }}
           JWT_ADMIN_SECRET: ${{ env.JWT_ADMIN_SECRET }}
-          # MONGODB_URI 必须显式注入 smoke step,这样 docker compose up 把这个
-          # env 传给 backend container(通过 docker-compose.yml 的
-          # ${MONGODB_URI:-...} 形式),让 native binary 用短 serverSelectionTimeoutMS
-          # 启动(否则 30s 默认 timeout 让 MongoIndexInitializer 永远 hang)。
-          MONGODB_URI: mongodb://mongodb:27017/seafood_native?serverSelectionTimeoutMS=3000&connectTimeoutMS=3000
-          # ADMIN_BOOTSTRAP_PASSWORD 也要注入,backend 的 @Value 必填
+          # The smoke test uses its own isolated replica set and loopback ports.
           ADMIN_BOOTSTRAP_PASSWORD: ${{ env.ADMIN_BOOTSTRAP_PASSWORD }}
 
       - name: Upload native binary
