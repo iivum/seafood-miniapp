@@ -1,5 +1,6 @@
 package com.seafood.shared.security;
 
+import org.springframework.data.annotation.AccessType;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
@@ -32,6 +33,8 @@ public class RefreshTokenRecord {
     private String familyId;
 
     private String audience;
+
+    @AccessType(AccessType.Type.PROPERTY)
     private boolean consumed;
     private Instant expiresAt;
 

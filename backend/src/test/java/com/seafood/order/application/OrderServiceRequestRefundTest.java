@@ -93,7 +93,7 @@ class OrderServiceRequestRefundTest {
     void requestRefund_completedOrder_createsRefundAndTransitionsToRefunding() {
         loginAs("u1", com.seafood.shared.security.Role.CUSTOMER);
         when(orderRepository.findById("o-1")).thenReturn(Optional.of(orderDoc("o-1", "u1", "COMPLETED")));
-        when(refundRepository.findByOrderId("o-1")).thenReturn(Optional.empty());
+        when(refundRepository.existsByOrderIdAndStatus("o-1", "REQUESTED")).thenReturn(false);
         when(refundRepository.save(any())).thenReturn(refundDoc("ref-1", "o-1", "u1"));
         when(orderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 

@@ -6,6 +6,7 @@ import com.seafood.bff.admin.dto.TopProductResponse;
 import com.seafood.bff.admin.dto.TrendPointResponse;
 import com.seafood.order.application.OrderService;
 import com.seafood.order.api.dto.OrderResponse;
+import com.seafood.order.domain.SalesSummary;
 import com.seafood.order.domain.Order;
 import com.seafood.product.api.dto.ProductResponse;
 import com.seafood.product.api.dto.ProductStatsResponse;
@@ -51,7 +52,7 @@ class AdminBffDashboardSliceTest {
     void dashboard_topProducts_emptyOrders_returnsEmpty() {
         when(orderService.findRecent(500)).thenReturn(List.of());
         when(orderService.countCreatedSince(any())).thenReturn(1L);
-        when(orderService.sumTotalAmountCreatedSince(any())).thenReturn(BigDecimal.ZERO);
+        when(orderService.salesSince(any())).thenReturn(SalesSummary.EMPTY);
         when(productQueryService.stats()).thenReturn(
             new ProductStatsResponse(0L, 0L, 0L, Map.of()));
         when(productQueryService.lowStock(10)).thenReturn(List.of());
@@ -64,10 +65,10 @@ class AdminBffDashboardSliceTest {
 
     @Test
     void dashboard_topProducts_skipsMissingProduct() {
-        Order order = OrderBuilder.anOrder().withId("o-1").build();
+        Order order = OrderBuilder.anOrder().withId("o-1").withStatus(new com.seafood.order.domain.OrderStatus.Paid()).build();
         when(orderService.findRecent(500)).thenReturn(List.of(OrderResponse.from(order)));
         when(orderService.countCreatedSince(any())).thenReturn(1L);
-        when(orderService.sumTotalAmountCreatedSince(any())).thenReturn(BigDecimal.ZERO);
+        when(orderService.salesSince(any())).thenReturn(SalesSummary.EMPTY);
         when(productQueryService.stats()).thenReturn(
             new ProductStatsResponse(1L, 1L, 0L, Map.of()));
         when(productQueryService.lowStock(10)).thenReturn(List.of());
@@ -83,7 +84,7 @@ class AdminBffDashboardSliceTest {
     void dashboard_trend7d_computes7Points() {
         when(orderService.findRecent(anyInt())).thenReturn(List.of());
         when(orderService.countCreatedSince(any())).thenReturn(0L);
-        when(orderService.sumTotalAmountCreatedSince(any())).thenReturn(BigDecimal.ZERO);
+        when(orderService.salesSince(any())).thenReturn(SalesSummary.EMPTY);
         when(productQueryService.stats()).thenReturn(
             new ProductStatsResponse(0L, 0L, 0L, Map.of()));
         when(productQueryService.lowStock(10)).thenReturn(List.of());
@@ -102,7 +103,7 @@ class AdminBffDashboardSliceTest {
 
         when(orderService.findRecent(anyInt())).thenReturn(List.of());
         when(orderService.countCreatedSince(any())).thenReturn(0L);
-        when(orderService.sumTotalAmountCreatedSince(any())).thenReturn(BigDecimal.ZERO);
+        when(orderService.salesSince(any())).thenReturn(SalesSummary.EMPTY);
         when(productQueryService.stats()).thenReturn(
             new ProductStatsResponse(3L, 0L, 3L, Map.of()));
         when(productQueryService.lowStock(10)).thenReturn(List.of(
@@ -118,7 +119,7 @@ class AdminBffDashboardSliceTest {
         when(orderService.findRecent(500)).thenReturn(List.of());
         when(orderService.findRecent(10)).thenReturn(List.of());
         when(orderService.countCreatedSince(any())).thenReturn(2L, 10L, 40L); // today / week / month
-        when(orderService.sumTotalAmountCreatedSince(any())).thenReturn(new BigDecimal("200.00"));
+        when(orderService.salesSince(any())).thenReturn(new SalesSummary(2, new BigDecimal("200.00")));
         when(productQueryService.stats()).thenReturn(
             new ProductStatsResponse(0L, 0L, 0L, Map.of()));
         when(productQueryService.lowStock(10)).thenReturn(List.of());

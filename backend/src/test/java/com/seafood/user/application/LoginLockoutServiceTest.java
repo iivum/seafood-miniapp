@@ -111,6 +111,18 @@ class LoginLockoutServiceTest {
     }
 
     @Test
+    void successfulAttemptsDoNotExtendTheLockoutDeadline() {
+        Instant now = Instant.now();
+        when(repo.countByIpAndSuccessAndTsAfter(eq("1.2.3.4"), eq(false), any())).thenReturn(3L);
+        when(repo.findByIpAndTsAfterOrderByTsDesc(eq("1.2.3.4"), any()))
+                .thenReturn(List.of(attemptAt(now), attemptAt(now.minusSeconds(10)),
+                        new LoginAttemptDocument("1.2.3.4", "admin", true, now.minusSeconds(30)),
+                        attemptAt(now.minusSeconds(700))));
+
+        assertThat(service.getLockoutState("1.2.3.4", "admin").until()).isEqualTo(now.plusSeconds(200));
+    }
+
+    @Test
     void getLockoutState_returnsAccount_whenAccountIsLockedButIpIsNot() {
         when(repo.countByIpAndSuccessAndTsAfter(eq("1.2.3.4"), eq(false), any()))
                 .thenReturn(1L);  // IP 未锁

@@ -6,6 +6,7 @@ import com.seafood.bff.admin.dto.OrderStatsResponse;
 import com.seafood.bff.admin.dto.TopProductResponse;
 import com.seafood.bff.admin.dto.TrendPointResponse;
 import com.seafood.order.api.dto.OrderResponse;
+import com.seafood.order.domain.SalesSummary;
 import com.seafood.order.application.OrderService;
 import com.seafood.product.api.dto.ProductResponse;
 import com.seafood.product.api.dto.ProductStatsResponse;
@@ -68,10 +69,16 @@ public class AdminBffService {
 
     public OrderDetailResponse orderDetail(String orderId) {
         OrderResponse order = orders.get(orderId);
-        // 用户查看:借 ADMIN 越权(仅本方法内)— UserService 校验 ADMIN 即放行
-        UserResponse customer = users.get(order.userId(),
-                new com.seafood.shared.security.UserPrincipal("__bff__",
-                        com.seafood.shared.security.Role.ADMIN));
+        // 仅提供账户摘要。配送信息一律来自订单，不能用当前地址簿替代。
+        UserResponse customer = null;
+        try {
+            var user = users.get(order.userId(), new com.seafood.shared.security.UserPrincipal(
+                    "__bff__", com.seafood.shared.security.Role.ADMIN));
+            customer = new UserResponse(user.id(), null, user.nickname(), user.avatarUrl(), user.role(),
+                    user.phone(), List.of(), user.createdAt(), 0, 0);
+        } catch (NotFoundException ignored) {
+            // 账号已注销，仍保留历史订单和商品快照。
+        }
 
         List<OrderDetailResponse.ItemWithProduct> items = new ArrayList<>(order.items().size());
         for (var item : order.items()) {
@@ -106,11 +113,11 @@ public class AdminBffService {
                 .withDayOfMonth(1)
                 .atStartOfDay(ZONE).toInstant();
 
-        // countCreatedSince 走 DB 计数,sumTotalAmountCreatedSince 走内存扫描,两次调用非事务一致
         long todayCount = orders.countCreatedSince(startOfToday);
-        BigDecimal gmvToday = orders.sumTotalAmountCreatedSince(startOfToday);
-        BigDecimal avgOrderToday = todayCount > 0
-                ? gmvToday.divide(BigDecimal.valueOf(todayCount), 2, RoundingMode.HALF_UP)
+        SalesSummary sales = orders.salesSince(startOfToday);
+        BigDecimal gmvToday = sales.amount();
+        BigDecimal avgOrderToday = sales.count() > 0
+                ? gmvToday.divide(BigDecimal.valueOf(sales.count()), 2, RoundingMode.HALF_UP)
                 : BigDecimal.ZERO;
 
         OrderStatsResponse orderStats = new OrderStatsResponse(
@@ -118,7 +125,8 @@ public class AdminBffService {
                 orders.countCreatedSince(startOfWeek),
                 orders.countCreatedSince(startOfMonth),
                 gmvToday,
-                avgOrderToday);
+                avgOrderToday,
+                orders.countAwaitingShipment());
         ProductStatsResponse prodStats = productStats.stats();
         List<TopProductResponse> top = topProducts();
         List<TrendPointResponse> trend7d = trend7d();
@@ -126,7 +134,8 @@ public class AdminBffService {
                 .limit(TOP_N)
                 .toList();
         // 路线图 2.21:近期订单流(最近 10 单,按 createdAt 倒序,findRecent 内部已排序)
-        List<com.seafood.order.api.dto.OrderResponse> recentOrders = orders.findRecent(RECENT_ORDERS_LIMIT);
+        List<com.seafood.order.api.dto.OrderResponse> recentOrders = orders.findRecent(RECENT_ORDERS_LIMIT).stream()
+                .map(OrderResponse::summary).toList();
         return new DashboardResponse(orderStats, prodStats, top, trend7d, lowStock, recentOrders);
     }
 
@@ -135,6 +144,7 @@ public class AdminBffService {
         List<OrderResponse> recent = orders.findRecent(500);
         Map<String, Long> qtyByProduct = new HashMap<>();
         for (OrderResponse o : recent) {
+            if (!SalesSummary.STATUSES.contains(o.status())) continue;
             for (var it : o.items()) {
                 qtyByProduct.merge(it.productId(), (long) it.quantity(), Long::sum);
             }

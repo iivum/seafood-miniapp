@@ -1,6 +1,7 @@
 package com.seafood.order.infra;
 
 import com.seafood.order.domain.OrderItem;
+import com.seafood.order.domain.ShippingAddress;
 import com.seafood.order.domain.OrderTracking;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.index.Indexed;
@@ -59,6 +60,20 @@ public class OrderDocument {
     private Instant createdAt;
 
     private Instant updatedAt;
+    private ShippingAddress shippingAddress;
+    private String remark;
+    private String shippingMethod;
+    private Instant shipReminderAt;
+
+    public Instant getShipReminderAt() { return shipReminderAt; }
+    public void setShipReminderAt(Instant shipReminderAt) { this.shipReminderAt = shipReminderAt; }
+
+    public ShippingAddress getShippingAddress() { return shippingAddress; }
+    public void setShippingAddress(ShippingAddress shippingAddress) { this.shippingAddress = shippingAddress; }
+    public String getRemark() { return remark; }
+    public void setRemark(String remark) { this.remark = remark; }
+    public String getShippingMethod() { return shippingMethod; }
+    public void setShippingMethod(String shippingMethod) { this.shippingMethod = shippingMethod; }
 
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }

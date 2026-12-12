@@ -19,7 +19,6 @@ import org.springframework.context.annotation.Import;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Pageable;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -39,7 +38,6 @@ import java.util.List;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -132,14 +130,21 @@ class OrderControllerSliceTest {
         OpenApiContractAssert.assertGetConformsToContract("/api/orders", result);
     }
 
-    /**
-     * OrderController.get 实现是 list(0,1) + filter by id — 命中空 → 抛 NotFoundException。
-     * 测试空页 stub 来触发 404 + { code, message } body。
-     */
+    @Test
+    void get_looksUpRequestedIdIndependentlyOfListPage() {
+        Instant now = Instant.now();
+        when(orderService.getVisibleOrder("older")).thenReturn(new OrderResponse(
+                "older", "u-1", List.of(), null, null, null, BigDecimal.ZERO,
+                "PENDING", null, null, null, null, now, now));
+        mvc.get().uri("/api/orders/older").exchange().assertThat()
+                .hasStatusOk().bodyJson()
+                .hasPathSatisfying("$.id", v -> v.assertThat().isEqualTo("older"));
+    }
+
     @Test
     void get_notFound_returns404() {
-        Page<OrderResponse> empty = new PageImpl<>(List.of(), PageRequest.of(0, 1), 0);
-        when(orderService.list(eq(null), any(Pageable.class))).thenReturn(empty);
+        when(orderService.getVisibleOrder("missing"))
+                .thenThrow(new com.seafood.shared.error.NotFoundException("订单不存在:missing"));
 
         mvc.get().uri("/api/orders/missing")
             .exchange()

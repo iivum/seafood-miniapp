@@ -18,7 +18,7 @@ public final class RefundMapper {
                 d.getReason(),
                 RefundStatus.of(d.getStatus()),
                 d.getCreatedAt(),
-                d.getUpdatedAt());
+                d.getUpdatedAt(), d.getOriginalOrderStatus(), d.getRejectReason());
     }
 
     public static RefundDocument toDocument(Refund r) {
@@ -31,6 +31,8 @@ public final class RefundMapper {
         d.setStatus(r.status().code());
         d.setCreatedAt(r.createdAt());
         d.setUpdatedAt(r.updatedAt());
+        d.setOriginalOrderStatus(r.originalOrderStatus());
+        d.setRejectReason(r.rejectReason());
         return d;
     }
 }

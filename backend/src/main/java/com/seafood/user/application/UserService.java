@@ -40,6 +40,13 @@ public class UserService {
 
     // ----- 读 -----
 
+    public Address getOwnAddress(UserPrincipal caller, String addressId) {
+        return loadOrThrow(caller.getId()).addresses().stream()
+                .filter(address -> address.id().equals(addressId))
+                .findFirst()
+                .orElseThrow(() -> new DomainException("收货地址已失效，请重新选择"));
+    }
+
     public UserResponse get(String userId, UserPrincipal caller) {
         authorize(caller, userId, true);
         User u = loadOrThrow(userId);

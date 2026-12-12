@@ -119,16 +119,17 @@ The login endpoints (`POST /api/auth/login` and `POST /api/admin/auth/login`) SH
 
 ### Requirement: Admin cookie-based authentication
 The system SHALL provide cookie-based authentication for the admin UI surface via the following endpoints, all signed with `JWT_ADMIN_SECRET` (distinct from the mini-program's `JWT_SECRET`):
-- `POST /api/admin/auth/cookie-login` — accept `{ phone, password }`, validate, and on success set an `httpOnly`, `Secure`, `SameSite=Lax` cookie containing a signed JWT (15-minute TTL)
+- `POST /api/admin/auth/cookie-login` — accept `{ username, password }`, validate, and on success set an `HttpOnly`, `SameSite=Lax` cookie containing a signed JWT (15-minute TTL)
+- `GET /api/admin/auth/session` — return only the authenticated operator username and role, with `Cache-Control: no-store`
 - `POST /api/admin/auth/logout` — clear the cookie and revoke the token's `jti` in `revoked_tokens`
 - `GET /api/admin/auth/csrf` — return a CSRF token bound to the current session cookie (for use in non-GET requests)
 
-The cookie MUST be set with `Path=/`, `Domain` matching the admin host, and `Max-Age=900` (15 minutes). The system MUST NOT accept `Authorization: Bearer ...` for admin endpoints — only the cookie.
+The cookie uses `Path=/` and `Max-Age=900` (15 minutes). HTTPS deployments must set `ADMIN_COOKIE_SECURE=true`. Local HTTP development uses a same-origin proxy. The web UI relies on the cookie. The legacy admin API retains its separate bearer login for compatible clients.
 
 #### Scenario: Successful cookie login
 - **WHEN** an operator submits valid credentials to `POST /api/admin/auth/cookie-login`
 - **THEN** the response sets the `httpOnly` admin cookie
-- **AND** the response body is empty (or contains only `{ csrfToken: "..." }`)
+- **AND** the response body is empty
 - **AND** the response status is 204 No Content
 
 #### Scenario: Logout clears the cookie
@@ -140,7 +141,7 @@ The cookie MUST be set with `Path=/`, `Domain` matching the admin host, and `Max
 #### Scenario: Subsequent admin request uses the cookie
 - **WHEN** the browser makes a request to `GET /api/admin/dashboard`
 - **THEN** the browser includes the admin cookie automatically
-- **AND** the JWT filter populates the `SecurityContext` with role `INTERNAL_OPERATOR`
+- **AND** the JWT filter populates the `SecurityContext` with role `ADMIN`
 
 #### Scenario: CSRF token required for non-GET
 - **WHEN** the admin UI issues a `POST` to `/api/admin/orders/batch-ship`
@@ -149,48 +150,24 @@ The cookie MUST be set with `Path=/`, `Domain` matching the admin host, and `Max
 
 ---
 
-### Requirement: Admin login lockout — exact window and HTTP shape
-The `POST /api/admin/auth/cookie-login` endpoint MUST enforce a strict lockout policy:
-- **IP lockout**: 3 consecutive failed attempts from the same `X-Forwarded-For` IP (falling back to `request.getRemoteAddr()` when the header is absent) within a 15-minute rolling window locks that IP for exactly 15 minutes. During the lockout window, ALL login attempts from that IP return HTTP 429 with:
-  - Body: `{ code: "AUTH_LOCKED", message: "...", retryAfterSeconds: 900 }`
-  - Header: `Retry-After: 900`
-  - Increment: `users.login.attempts{result=locked}` by 1
-- **Account lockout**: 3 consecutive failed attempts against the same `phone` (regardless of IP) within 15 minutes locks that account for 15 minutes. During the lockout window, login attempts on the locked account (even with correct credentials) return HTTP 423 with:
-  - Body: `{ code: "ACCOUNT_LOCKED", message: "...", retryAfterSeconds: 900 }`
-  - Increment: `users.login.attempts{result=locked}` by 1
-- **Counter reset**: A successful login from a previously-locked-but-now-unlocked IP/account MUST reset the consecutive-failure counter to 0.
-- **Storage**: Failure attempts are persisted in a `login_attempts` MongoDB collection with `{ ip, account, success, ts }` and a TTL index on `ts` of 900 seconds. The IP and account lockout windows are computed by querying the collection for the latest N records for the same IP or account.
-- **Unlock endpoint (stub)**: The system SHALL expose `GET /api/auth/login-lock?phone={phone}&ip={ip}` returning `{ locked: boolean, until: ISO8601|null, scope: "IP"|"ACCOUNT"|"NONE" }`. The endpoint is read-only in Sprint 1 closure (no manual unlock); manual unlock is a Sprint 4 follow-up.
+### Requirement: Admin login errors and remaining wait
+The cookie login endpoint uses the observed remote address and the supplied username for its rolling 15-minute failure checks. The server records attempts in MongoDB. Only failed attempts count toward the threshold. It checks the IP first and the username second. The separate login attempt service and per-minute API rate limiter also apply.
 
-#### Scenario: IP lockout after 3 failures
-- **WHEN** IP `1.2.3.4` makes 3 consecutive failed login attempts (any accounts) within 15 minutes
-- **AND** a 4th attempt originates from the same IP
-- **THEN** the response is HTTP 429 with `code: "AUTH_LOCKED"`, `Retry-After: 900`, and the body includes `retryAfterSeconds: 900`
-- **AND** `users.login.attempts{result=locked}` is incremented by 1
-- **AND** the failure counter for that IP is NOT reset (the lockout is in effect)
+#### Scenario: Invalid credentials
+- **WHEN** the username or password is invalid and no waiting period applies
+- **THEN** the server replies with HTTP 401 and `INVALID_CREDENTIALS`, without setting an admin session
 
-#### Scenario: Account lockout takes precedence over correct credentials
-- **WHEN** account `13800138000` has 3 failed attempts within 15 minutes
-- **AND** a 4th attempt submits the correct password
-- **THEN** the response is HTTP 423 with `code: "ACCOUNT_LOCKED"`
-- **AND** the correct credentials do NOT bypass the lockout
+#### Scenario: A rolling-window lock is active
+- **WHEN** three login failures for an IP or username fall within the last 15 minutes
+- **THEN** the IP limit yields HTTP 429 and `AUTH_LOCKED`, or the username limit yields HTTP 423 and `ACCOUNT_LOCKED`
+- **AND** the `Retry-After` header and `retryAfterSeconds` body field give the remaining seconds, rounded up
+- **AND** successful attempts do not extend the deadline. The rolling-window restriction ends when fewer than three failures remain in the window
+- **AND** an attempt blocked before authentication does not restart the countdown
 
-#### Scenario: Lockout expires exactly after 15 minutes
-- **WHEN** an IP is locked at time T
-- **THEN** the lockout expires at T + 15 minutes (within 1 minute precision)
-- **AND** a login attempt after T + 15 minutes with correct credentials succeeds
-
-#### Scenario: Successful login clears the counter
-- **WHEN** IP `1.2.3.4` has 2 failed attempts and then submits valid credentials
-- **THEN** the response is 204 (cookie set)
-- **AND** the IP's failure counter is reset to 0
-- **AND** the next failure counts as failure #1
-
-#### Scenario: Lock status query
-- **WHEN** a client calls `GET /api/auth/login-lock?phone=13800138000&ip=1.2.3.4`
-- **THEN** the response is HTTP 200 with `{ locked: false, until: null, scope: "NONE" }` (when neither is locked)
-- **OR** `{ locked: true, until: "2026-06-15T16:30:00Z", scope: "IP" }` (when IP is locked)
-- **OR** `{ locked: true, until: "2026-06-15T16:30:00Z", scope: "ACCOUNT" }` (when account is locked)
+#### Scenario: The request rate limit is reached
+- **WHEN** the per-minute limit is reached before login is evaluated
+- **THEN** the server replies with HTTP 429, `RATE_LIMITED` and the `Retry-After` header
+- **AND** the admin UI identifies temporary request throttling separately from a login lock
 
 ---
 

@@ -1,7 +1,6 @@
 package com.seafood.product.application;
 
 import com.seafood.product.domain.Sku;
-import com.seafood.product.infra.ProductDocument;
 import com.seafood.product.infra.ProductMapper;
 import com.seafood.product.infra.ProductRepository;
 import com.seafood.shared.error.NotFoundException;
@@ -20,7 +19,7 @@ import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 
@@ -72,8 +71,8 @@ class ProductServiceSkuSliceTest {
             .withSkus(List.of(sku(0))).build();
         when(productRepository.findById("p-1"))
             .thenReturn(Optional.of(ProductMapper.toDocument(product)));
-        when(productRepository.save(org.mockito.ArgumentMatchers.any(ProductDocument.class)))
-            .thenAnswer(inv -> inv.getArgument(0));
+        when(productRepository.replaceIfUnchanged(any(), any()))
+            .thenAnswer(inv -> inv.getArgument(1));
 
         var updated = productService.replaceSkus("p-1", List.of(sku(0), sku(1), sku(2)));
 
@@ -101,8 +100,8 @@ class ProductServiceSkuSliceTest {
             .withSkus(List.of(sku(0))).build();
         when(productRepository.findById("p-1"))
             .thenReturn(Optional.of(ProductMapper.toDocument(product)));
-        when(productRepository.save(org.mockito.ArgumentMatchers.any(ProductDocument.class)))
-            .thenAnswer(inv -> inv.getArgument(0));
+        when(productRepository.replaceIfUnchanged(any(), any()))
+            .thenAnswer(inv -> inv.getArgument(1));
 
         var updated = productService.addSku("p-1", sku(99));
 

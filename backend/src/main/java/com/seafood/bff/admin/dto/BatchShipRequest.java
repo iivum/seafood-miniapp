@@ -1,6 +1,7 @@
 package com.seafood.bff.admin.dto;
 
 import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
 import java.util.List;
@@ -17,7 +18,7 @@ import java.util.List;
  */
 public record BatchShipRequest(
         @NotEmpty(message = "至少需要一个订单 ID")
-        @Size(max = 50, message = "单次批量最多 50 单") List<String> orderIds,
+        @Size(max = 50, message = "单次批量最多 50 单") List<@NotBlank String> orderIds,
         @Size(max = 50) String carrier,
         @Size(max = 50) String trackingNumber
 ) {

@@ -32,8 +32,15 @@ public record Refund(
         String reason,
         RefundStatus status,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        String originalOrderStatus,
+        String rejectReason
 ) {
+    public Refund(String id, String orderId, String userId, BigDecimal amount, String reason,
+                  RefundStatus status, Instant createdAt, Instant updatedAt) {
+        this(id, orderId, userId, amount, reason, status, createdAt, updatedAt, null, null);
+    }
+
 
     public Refund {
         if (orderId == null || orderId.isBlank()) {
@@ -61,19 +68,23 @@ public record Refund(
         if (!(status instanceof RefundStatus.Requested)) {
             throw new DomainException("仅 REQUESTED 退款可同意,当前:" + status.code());
         }
-        return mutate(new RefundStatus.Approved(), when);
+        return mutate(new RefundStatus.Approved(), when, null);
     }
 
     /** admin 拒绝退款:REQUESTED → REJECTED。 */
     public Refund reject(Instant when) {
+        return reject(when, null);
+    }
+
+    public Refund reject(Instant when, String explanation) {
         if (!(status instanceof RefundStatus.Requested)) {
             throw new DomainException("仅 REQUESTED 退款可拒绝,当前:" + status.code());
         }
-        return mutate(new RefundStatus.Rejected(), when);
+        return mutate(new RefundStatus.Rejected(), when, explanation);
     }
 
-    private Refund mutate(RefundStatus newStatus, Instant when) {
+    private Refund mutate(RefundStatus newStatus, Instant when, String explanation) {
         return new Refund(id, orderId, userId, amount, reason, newStatus,
-                createdAt, when == null ? Instant.now() : when);
+                createdAt, when == null ? Instant.now() : when, originalOrderStatus, explanation);
     }
 }

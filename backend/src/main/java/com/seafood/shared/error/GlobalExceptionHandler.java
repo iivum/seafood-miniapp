@@ -31,6 +31,12 @@ public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
+    @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+    public ResponseEntity<ErrorResponse> oversizedImage() {
+        return ResponseEntity.status(413)
+                .body(new ErrorResponse("FILE_TOO_LARGE", "每张图片最多 5 MB，每次最多上传 9 张", null));
+    }
+
     @ExceptionHandler(NotFoundException.class)
     public ResponseEntity<ErrorResponse> notFound(NotFoundException e) {
         return ResponseEntity.status(404)
@@ -65,6 +71,13 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.LOCKED) // 423
                 .header(HttpHeaders.RETRY_AFTER, String.valueOf(e.getRetryAfterSeconds()))
                 .body(new ErrorResponse("ACCOUNT_LOCKED", e.getMessage(), null));
+    }
+
+    @ExceptionHandler({org.springframework.http.converter.HttpMessageNotReadableException.class,
+            org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class})
+    public ResponseEntity<ErrorResponse> invalidInput() {
+        return ResponseEntity.badRequest()
+                .body(new ErrorResponse("VALIDATION", "请求格式有误，请检查必填项和字段类型", null));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

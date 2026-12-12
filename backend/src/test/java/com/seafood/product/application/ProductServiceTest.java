@@ -75,7 +75,7 @@ class ProductServiceTest {
     void update_appliesNewFieldsAndStamps() {
         ProductDocument existing = docOf("p1", "三文鱼", new BigDecimal("99.00"), 10, ProductStatus.ACTIVE);
         when(repo.findById("p1")).thenReturn(Optional.of(existing));
-        when(repo.save(any(ProductDocument.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(repo.replaceIfUnchanged(any(), any())).thenAnswer(inv -> inv.getArgument(1));
 
         ProductRequest req = new ProductRequest("金枪鱼", "新鲜金枪鱼", new BigDecimal("199.00"), 10, "鱼类", "http://img2");
         ProductResponse res = service.update("p1", req);
@@ -88,7 +88,7 @@ class ProductServiceTest {
     void update_reducesStockViaDomainRule() {
         ProductDocument existing = docOf("p1", "三文鱼", new BigDecimal("99.00"), 10, ProductStatus.ACTIVE);
         when(repo.findById("p1")).thenReturn(Optional.of(existing));
-        when(repo.save(any(ProductDocument.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(repo.replaceIfUnchanged(any(), any())).thenAnswer(inv -> inv.getArgument(1));
 
         ProductRequest req = new ProductRequest("三文鱼", null, new BigDecimal("99.00"), 3, "鱼类", null);
         ProductResponse res = service.update("p1", req);
@@ -102,7 +102,7 @@ class ProductServiceTest {
         // 下 update 路径无法表达"扣到负数"。该场景由 decrementStock_rejectsInsufficient 覆盖。
         ProductDocument existing = docOf("p1", "三文鱼", new BigDecimal("99.00"), 2, ProductStatus.ACTIVE);
         when(repo.findById("p1")).thenReturn(Optional.of(existing));
-        when(repo.save(any(ProductDocument.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(repo.replaceIfUnchanged(any(), any())).thenAnswer(inv -> inv.getArgument(1));
 
         ProductRequest req = new ProductRequest("三文鱼", null, new BigDecimal("99.00"), 10, "鱼类", null);
         ProductResponse res = service.update("p1", req);
@@ -112,16 +112,16 @@ class ProductServiceTest {
 
     @Test
     void delete_throwsWhenMissing() {
-        when(repo.existsById("missing")).thenReturn(false);
+        when(repo.findById("missing")).thenReturn(Optional.empty());
         assertThatThrownBy(() -> service.delete("missing")).isInstanceOf(NotFoundException.class);
-        verify(repo, never()).deleteById(any());
+        verify(repo, never()).deleteIfUnused(any());
     }
 
     @Test
     void decrementStock_isTheCrossModuleEntry() {
         ProductDocument existing = docOf("p1", "三文鱼", new BigDecimal("99.00"), 5, ProductStatus.ACTIVE);
         when(repo.findById("p1")).thenReturn(Optional.of(existing));
-        when(repo.save(any(ProductDocument.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(repo.replaceIfUnchanged(any(), any())).thenAnswer(inv -> inv.getArgument(1));
 
         Product updated = service.decrementStock("p1", 2);
         assertThat(updated.stock()).isEqualTo(3);
@@ -146,7 +146,7 @@ class ProductServiceTest {
     void discontinue_flipsStatus() {
         ProductDocument existing = docOf("p1", "三文鱼", new BigDecimal("99.00"), 5, ProductStatus.ACTIVE);
         when(repo.findById("p1")).thenReturn(Optional.of(existing));
-        when(repo.save(any(ProductDocument.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(repo.replaceIfUnchanged(any(), any())).thenAnswer(inv -> inv.getArgument(1));
 
         ProductResponse res = service.discontinue("p1");
         assertThat(res.status()).isEqualTo(ProductStatus.DISCONTINUED);
@@ -169,18 +169,18 @@ class ProductServiceTest {
         assertThat(res.id()).isEqualTo("p2");
         assertThat(res.name()).isEqualTo("三文鱼 (副本)");
         assertThat(res.stock()).as("库存不复位,防误判").isEqualTo(0);
-        assertThat(res.status()).as("强制 ACTIVE,即便原商品是 DISCONTINUED").isEqualTo(ProductStatus.ACTIVE);
+        assertThat(res.status()).as("零库存副本不自动上架").isEqualTo(ProductStatus.OUT_OF_STOCK);
         assertThat(res.price()).isEqualByComparingTo("99.00");
     }
 
     @Test
-    void duplicate_fromDiscontinuedSourceStillFlipsToActive() {
+    void duplicate_fromDiscontinuedSourceIsOutOfStock() {
         ProductDocument src = docOf("p1", "金枪鱼", new BigDecimal("199.00"), 5, ProductStatus.DISCONTINUED);
         when(repo.findById("p1")).thenReturn(Optional.of(src));
         when(repo.save(any(ProductDocument.class))).thenAnswer(inv -> inv.getArgument(0));
 
         ProductResponse res = service.duplicate("p1");
-        assertThat(res.status()).isEqualTo(ProductStatus.ACTIVE);
+        assertThat(res.status()).isEqualTo(ProductStatus.OUT_OF_STOCK);
     }
 
     @Test

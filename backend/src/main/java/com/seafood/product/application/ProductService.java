@@ -11,6 +11,7 @@ import com.seafood.product.infra.ProductMapper;
 import com.seafood.product.infra.ProductRepository;
 import com.seafood.shared.error.DomainException;
 import com.seafood.shared.error.NotFoundException;
+import com.seafood.shared.infra.Csv;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
@@ -50,41 +51,52 @@ public class ProductService {
     // ----- 写(ADMIN)-----
 
     public ProductResponse create(ProductRequest req) {
-        Instant now = Instant.now();
-        Product p = new Product(
-                null, req.name(), req.description(), req.price(), req.stock(),
-                ProductCategory.of(req.category()), req.imageUrl(),
-                ProductStatus.ACTIVE, now, now);
-        ProductDocument saved = repo.save(ProductMapper.toDocument(p));
-        return ProductResponse.from(ProductMapper.toDomain(saved));
+        return ProductResponse.from(ProductMapper.toDomain(repo.save(ProductMapper.toDocument(edited(null, req)))));
     }
 
     public ProductResponse update(String id, ProductRequest req) {
-        ProductDocument d = repo.findById(id)
+        ProductDocument current = repo.findById(id)
                 .orElseThrow(() -> new NotFoundException("商品不存在:" + id));
-        Product current = ProductMapper.toDomain(d);
-        Product updated = current.updateBasics(req.name(), req.description(), req.price(), req.imageUrl());
-        // stock 走专用方法
-        if (req.stock() != current.stock()) {
-            int delta = req.stock() - current.stock();
-            if (delta < 0) {
-                updated = updated.decrementStock(-delta);
-            } else {
-                updated = new Product(updated.id(), updated.name(), updated.description(),
-                        updated.price(), req.stock(), updated.category(),
-                        updated.imageUrl(), updated.status(),
-                        updated.createdAt(), Instant.now());
+        if (req.expectedUpdatedAt() != null && !req.expectedUpdatedAt().equals(current.getUpdatedAt())) {
+            throw new DomainException("商品或库存已变更，请刷新后重新编辑");
+        }
+        Product next = edited(ProductMapper.toDomain(current), req);
+        return ProductResponse.from(ProductMapper.toDomain(repo.replaceIfUnchanged(current, ProductMapper.toDocument(next))));
+    }
+
+    private Product edited(Product current, ProductRequest req) {
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        ProductStatus status = req.status() != null ? req.status()
+                : (current == null ? ProductStatus.ACTIVE : current.status());
+        if (status == ProductStatus.ACTIVE && req.stock() == 0) status = ProductStatus.OUT_OF_STOCK;
+        if (status == ProductStatus.OUT_OF_STOCK && req.stock() > 0) status = ProductStatus.ACTIVE;
+        List<Sku> normalized;
+        if (req.skus() == null) {
+            normalized = current == null ? List.of() : current.syncDefaultSku(req.price(), req.stock());
+        } else {
+            var ids = new java.util.HashSet<String>();
+            normalized = new java.util.ArrayList<>();
+            for (var sku : req.skus()) {
+                String skuId = sku.id() == null || sku.id().isBlank() ? java.util.UUID.randomUUID().toString() : sku.id();
+                if (!ids.add(skuId)) throw new DomainException("规格 ID 重复");
+                normalized.add(new Sku(skuId, sku.name(), sku.specs(), sku.price(), sku.stock(),
+                        sku.sortOrder() == null ? normalized.size() : sku.sortOrder()));
             }
         }
-        ProductDocument saved = repo.save(ProductMapper.toDocument(updated));
-        return ProductResponse.from(ProductMapper.toDomain(saved));
+        var images = req.imageUrls();
+        if (images == null && current != null && java.util.Objects.equals(current.imageUrl(), req.imageUrl())) {
+            images = current.imageUrls();
+        }
+        String primary = images == null ? req.imageUrl() : (images.isEmpty() ? "" : images.getFirst());
+        return new Product(current == null ? null : current.id(), req.name().strip(), req.description(),
+                req.price(), req.stock(), ProductCategory.of(req.category()), primary, status, normalized,
+                current == null ? now : current.createdAt(), now, images);
     }
 
     public void delete(String id) {
-        if (!repo.existsById(id)) {
-            throw new NotFoundException("商品不存在:" + id);
-        }
-        repo.deleteById(id);
+        ProductDocument current = repo.findById(id)
+                .orElseThrow(() -> new NotFoundException("商品不存在:" + id));
+        repo.deleteIfUnused(current);
     }
 
     public ProductResponse discontinue(String id) {
@@ -92,7 +104,7 @@ public class ProductService {
                 .orElseThrow(() -> new NotFoundException("商品不存在:" + id));
         Product current = ProductMapper.toDomain(d);
         Product updated = current.withStatus(ProductStatus.DISCONTINUED);
-        ProductDocument saved = repo.save(ProductMapper.toDocument(updated));
+        ProductDocument saved = repo.replaceIfUnchanged(d, ProductMapper.toDocument(updated));
         return ProductResponse.from(ProductMapper.toDomain(saved));
     }
 
@@ -104,7 +116,7 @@ public class ProductService {
      *   <li>新商品 id 由 Mongo 自增(传 null 让 spring-data 分配);</li>
      *   <li>name 追加 " (副本)" 后缀,避免与原商品重名被 findFirstByName 命中;</li>
      *   <li>stock 强制置 0 — 库存不应该随原商品"复制"过来(防误判);</li>
-     *   <li>status 强制置 ACTIVE — 不继承 DISCONTINUED(避免新商品天生"已下架");</li>
+     *   <li>副本缺货，商家补货前不出现在在售列表中。</li>
      *   <li>createdAt / updatedAt 戳 now,非原值 — 审计语义上是新商品。</li>
      * </ul>
      *
@@ -114,7 +126,7 @@ public class ProductService {
         ProductDocument src = repo.findById(sourceId)
                 .orElseThrow(() -> new NotFoundException("商品不存在:" + sourceId));
         Product current = ProductMapper.toDomain(src);
-        Instant now = Instant.now();
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
         Product copy = new Product(
                 null,                                            // id 留给 Mongo
                 current.name() + " (副本)",                       // 改名,避免与原商品重名
@@ -123,9 +135,10 @@ public class ProductService {
                 0,                                                // 库存不复位(防误判)
                 current.category(),
                 current.imageUrl(),
-                ProductStatus.ACTIVE,                              // 强制上架
-                now,                                              // 新建时间
-                now);
+                ProductStatus.OUT_OF_STOCK,
+                current.skus().stream().map(sku -> new Sku(java.util.UUID.randomUUID().toString(),
+                        sku.name(), sku.specs(), sku.price(), 0, sku.sortOrder())).toList(),
+                now, now, current.imageUrls());
         ProductDocument saved = repo.save(ProductMapper.toDocument(copy));
         return ProductResponse.from(ProductMapper.toDomain(saved));
     }
@@ -159,15 +172,20 @@ public class ProductService {
         return new PageImpl<>(mapped, pageable, page.getTotalElements());
     }
 
+    public Page<ProductResponse> listAdmin(String category, ProductStatus status, Pageable pageable) {
+        return adminProducts(category, status, pageable).map(d -> ProductResponse.from(ProductMapper.toDomain(d)));
+    }
+
     public Page<ProductResponse> listAdmin(String category, Pageable pageable) {
-        Page<ProductDocument> page = (category == null || category.isBlank())
-                ? repo.findAll(pageable)
-                : repo.findByCategory(category, pageable);
-        List<ProductResponse> mapped = page.getContent().stream()
-                .map(ProductMapper::toDomain)
-                .map(ProductResponse::from)
-                .toList();
-        return new PageImpl<>(mapped, pageable, page.getTotalElements());
+        return listAdmin(category, null, pageable);
+    }
+
+    private Page<ProductDocument> adminProducts(String category, ProductStatus status, Pageable pageable) {
+        boolean allCategories = category == null || category.isBlank();
+        if (status == null) {
+            return allCategories ? repo.findAll(pageable) : repo.findByCategory(category, pageable);
+        }
+        return allCategories ? repo.findByStatus(status, pageable) : repo.findByCategoryAndStatus(category, status, pageable);
     }
 
     /**
@@ -178,34 +196,31 @@ public class ProductService {
      * 超 1 万行应换 Mongo aggregation pipeline 流式输出(参见 3.5 性能 spike)。
      */
     public String exportRecentProductsAsCsv() {
-        List<ProductDocument> all = repo.findAll();
+        return productsCsv(repo.findAll());
+    }
+
+    public String exportFilteredProductsAsCsv(String category, ProductStatus status) {
+        return productsCsv(adminProducts(category, status, Pageable.unpaged()).getContent());
+    }
+
+    private String productsCsv(List<ProductDocument> all) {
         StringBuilder sb = new StringBuilder();
         // UTF-8 BOM:Excel 打开 CSV 不乱码
         sb.append('﻿');
         // 表头
         sb.append("商品ID,名称,分类,价格(元),库存,状态,创建时间,更新时间\n");
         for (ProductDocument d : all) {
-            sb.append(csvEscape(d.getId())).append(',')
-              .append(csvEscape(d.getName())).append(',')
-              .append(csvEscape(d.getCategory() == null ? "" : d.getCategory())).append(',')
+            sb.append(Csv.text(d.getId())).append(',')
+              .append(Csv.text(d.getName())).append(',')
+              .append(Csv.text(d.getCategory() == null ? "" : d.getCategory())).append(',')
               .append(d.getPrice() == null ? "" : d.getPrice().toPlainString()).append(',')
               .append(d.getStock()).append(',')
-              .append(csvEscape(d.getStatus() == null ? "" : d.getStatus().name())).append(',')
+              .append(Csv.text(d.getStatus() == null ? "" : d.getStatus().name())).append(',')
               .append(d.getCreatedAt() == null ? "" : d.getCreatedAt().toString()).append(',')
               .append(d.getUpdatedAt() == null ? "" : d.getUpdatedAt().toString())
               .append('\n');
         }
         return sb.toString();
-    }
-
-    private static String csvEscape(String value) {
-        if (value == null) return "";
-        // RFC 4180:含 , " \r \n 的字段必须用双引号包裹,字段内双引号用 "" 转义
-        if (value.indexOf(',') < 0 && value.indexOf('"') < 0
-                && value.indexOf('\r') < 0 && value.indexOf('\n') < 0) {
-            return value;
-        }
-        return "\"" + value.replace("\"", "\"\"") + "\"";
     }
 
     // ----- 跨模块入口(给 OrderService 调)-----
@@ -217,8 +232,9 @@ public class ProductService {
     public Product updateStatus(String productId, ProductStatus newStatus) {
         ProductDocument d = repo.findById(productId)
                 .orElseThrow(() -> new NotFoundException("商品不存在:" + productId));
+        if (newStatus == ProductStatus.ACTIVE && d.getStock() == 0) throw new DomainException("请先补充库存");
         Product updated = ProductMapper.toDomain(d).withStatus(newStatus);
-        ProductDocument saved = repo.save(ProductMapper.toDocument(updated));
+        ProductDocument saved = repo.replaceIfUnchanged(d, ProductMapper.toDocument(updated));
         return ProductMapper.toDomain(saved);
     }
 
@@ -240,8 +256,12 @@ public class ProductService {
     public Product replaceSkus(String productId, List<Sku> newSkus) {
         ProductDocument d = repo.findById(productId)
                 .orElseThrow(() -> new NotFoundException("商品不存在:" + productId));
+        return replaceSkus(d, newSkus);
+    }
+
+    private Product replaceSkus(ProductDocument d, List<Sku> newSkus) {
         Product updated = ProductMapper.toDomain(d).replaceSkus(newSkus);
-        ProductDocument saved = repo.save(ProductMapper.toDocument(updated));
+        ProductDocument saved = repo.replaceIfUnchanged(d, ProductMapper.toDocument(updated));
         return ProductMapper.toDomain(saved);
     }
 
@@ -265,7 +285,7 @@ public class ProductService {
         // 同步默认 price / stock = 第一 SKU(插入后第一行是新加的)
         // 注:这里第一 SKU 仍是原 p 默认,merged[0] 还是原第一;新 SKU sortOrder 最大在末尾
         // 若想让新加的 SKU 作默认,得改 sortOrder 让它到 0;本批保持 append 语义,Sprint 4 升级
-        return replaceSkus(productId, merged);
+        return replaceSkus(d, merged);
     }
 
     /**
@@ -295,7 +315,7 @@ public class ProductService {
                 updated.price(), updated.stock(), existing.get(idx).sortOrder());
         List<Sku> next = new java.util.ArrayList<>(existing);
         next.set(idx, merged);
-        return replaceSkus(productId, next);
+        return replaceSkus(d, next);
     }
 
     /**
@@ -325,14 +345,14 @@ public class ProductService {
             Sku s = next.get(i);
             reordered.add(new Sku(s.id(), s.name(), s.specs(), s.price(), s.stock(), i));
         }
-        return replaceSkus(productId, reordered);
+        return replaceSkus(d, reordered);
     }
 
     public Product decrementStock(String productId, int quantity) {
         ProductDocument d = repo.findById(productId)
                 .orElseThrow(() -> new NotFoundException("商品不存在:" + productId));
         Product updated = ProductMapper.toDomain(d).decrementStock(quantity);
-        ProductDocument saved = repo.save(ProductMapper.toDocument(updated));
+        ProductDocument saved = repo.replaceIfUnchanged(d, ProductMapper.toDocument(updated));
         return ProductMapper.toDomain(saved);
     }
 }

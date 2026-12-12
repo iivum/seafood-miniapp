@@ -83,6 +83,7 @@ class OrderTrackingTest {
                 List.of(new TrackingEvent(Instant.now(), "SHIPPED", "上海", "已发货")));
         Order with = s.attachTracking(tracking);
         assertThat(with.tracking()).isEqualTo(tracking);
+        assertThat(with.markCompleted(t0).tracking()).isEqualTo(tracking);
     }
 
     @Test

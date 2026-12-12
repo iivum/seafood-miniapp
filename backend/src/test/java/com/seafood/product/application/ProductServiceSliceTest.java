@@ -92,7 +92,7 @@ class ProductServiceSliceTest {
 
     @Test
     void delete_productNotFound_throwsNotFound() {
-        when(productRepository.existsById("p-missing")).thenReturn(false);
+        when(productRepository.findById("p-missing")).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> productService.delete("p-missing"))
             .isInstanceOf(NotFoundException.class);

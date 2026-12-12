@@ -10,6 +10,7 @@ import com.seafood.order.infra.CartDocument;
 import com.seafood.order.infra.CartRepository;
 import com.seafood.product.api.dto.ProductResponse;
 import com.seafood.product.application.ProductService;
+import com.seafood.product.domain.ProductStatus;
 import com.seafood.shared.error.NotFoundException;
 import org.springframework.stereotype.Service;
 
@@ -122,7 +123,8 @@ public class CartService {
             ProductResponse product = productService.get(item.productId());
             return new CartLineItemResponse(
                     item.productId(), product.name(), product.price(), product.imageUrl(),
-                    item.quantity(), item.selected(), item.addedAt(), true);
+                    item.quantity(), item.selected(), item.addedAt(),
+                    product.status() == ProductStatus.ACTIVE && product.stock() > 0);
         } catch (NotFoundException e) {
             return new CartLineItemResponse(
                     item.productId(), UNAVAILABLE_PRODUCT_NAME, BigDecimal.ZERO, "",

@@ -2,6 +2,7 @@ package com.seafood.product.infra;
 
 import com.seafood.product.domain.ProductStatus;
 import com.seafood.product.domain.Sku;
+import org.springframework.data.annotation.AccessType;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
@@ -34,8 +35,14 @@ public class ProductDocument {
     private String category;     // 存 displayName,经 ProductCategory.of 反序列化
 
     private String imageUrl;
+    private List<String> imageUrls;
 
+    public List<String> getImageUrls() { return imageUrls; }
+    public void setImageUrls(List<String> imageUrls) { this.imageUrls = imageUrls; }
+
+    // GraalVM 25 会把布尔字段的 MethodHandle 写入值转成 Integer，改走公开 setter。
     @Indexed
+    @AccessType(AccessType.Type.PROPERTY)
     private boolean onSale;      // = status == ACTIVE
 
     @Field("status")

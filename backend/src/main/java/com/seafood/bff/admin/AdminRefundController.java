@@ -10,6 +10,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -49,12 +50,13 @@ public class AdminRefundController {
     @GetMapping
     public Page<RefundResponse> listByStatus(
             @RequestParam(required = false) String status,
+            @RequestParam(required = false) String orderId,
             @org.springframework.data.web.PageableDefault(size = 20) Pageable pageable) {
         Pageable sorted = PageRequest.of(
                 pageable.getPageNumber(),
                 pageable.getPageSize(),
-                Sort.by(Sort.Direction.DESC, "updatedAt"));
-        return orders.listRefunds(status, sorted);
+                Sort.by(Sort.Direction.DESC, "updatedAt", "id"));
+        return orderId == null ? orders.listRefunds(status, sorted) : orders.listRefunds(status, orderId, sorted);
     }
 
     @PostMapping("/{id}/approve")
@@ -62,9 +64,12 @@ public class AdminRefundController {
         return orders.approveRefund(id);
     }
 
+    public record Rejection(String reason) {}
+
     @PostMapping("/{id}/reject")
     public RefundResponse reject(@PathVariable String id,
-                                 @RequestParam(required = false) String reason) {
-        return orders.rejectRefund(id, reason);
+                                 @RequestParam(required = false) String reason,
+                                 @RequestBody(required = false) Rejection body) {
+        return orders.rejectRefund(id, body == null ? reason : body.reason());
     }
 }

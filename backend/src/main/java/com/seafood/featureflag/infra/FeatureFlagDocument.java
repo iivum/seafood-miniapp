@@ -1,5 +1,6 @@
 package com.seafood.featureflag.infra;
 
+import org.springframework.data.annotation.AccessType;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
@@ -18,6 +19,7 @@ public class FeatureFlagDocument {
     @Indexed(unique = true)
     private String flagKey;
 
+    @AccessType(AccessType.Type.PROPERTY)
     private boolean enabled;
 
     private int rolloutPercentage;

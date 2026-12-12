@@ -6,6 +6,14 @@
 
 ## Requirements
 
+### Requirement: Customer phone number binding
+Both `POST /api/users/me/phone` and the legacy `PATCH /api/users/me/phone` SHALL validate the phone authorization code and bind the exchanged number to the authenticated caller. The uni-app client SHALL use POST because the WeChat request method list omits PATCH.
+
+#### Scenario: Bind a phone from the mini-program
+- **WHEN** a signed-in customer sends a valid code to the POST endpoint
+- **THEN** the response contains the updated profile of the signed-in customer, regardless of user IDs in the body
+- **AND** a blank code is rejected with HTTP 400 without changing the stored number
+
 ### Requirement: Public product browsing
 The system SHALL expose product browsing endpoints that allow any client (authenticated or anonymous) to list and inspect products. Public listing (with or without a `category` filter) MUST only surface products whose `status` is `ACTIVE`, filtered at the persistence-query level (not by post-hoc in-memory override). A single product document with an unrecognized/illegal `status` value in the database MUST NOT cause the entire listing query to fail; the offending document MUST be excluded from results while the rest of the page returns normally.
 
@@ -112,8 +120,21 @@ The system SHALL let CUSTOMERs place orders from their cart and read their own o
 - **WHEN** an ADMIN calls `POST /api/orders/{id}/ship` on a `PENDING` order
 - **THEN** the system returns HTTP 409 with `code=DOMAIN` describing the invalid transition
 
+#### Scenario: CUSTOMER checks out selected cart lines
+- **WHEN** a CUSTOMER posts `fromCart=true`, a non-empty list of distinct product IDs and quantities in `items`, and their own `addressId` to `POST /api/orders`
+- **THEN** the server verifies the selected quantities against the current cart before reserving stock
+- **AND** after saving the order, the server removes only purchased lines if the cart version is still current
+- **AND** a stale cart or missing address returns HTTP 409 before any stock is reserved
+
+#### Scenario: Shipping details survive address book changes
+- **WHEN** a CUSTOMER places an order with `addressId` and an optional `remark` up to 50 characters long
+- **THEN** the server copies the recipient name, phone, region and street address from the authenticated customer's address book into `shippingAddress`, stores the trimmed remark and records the shipping method
+- **AND** changing or deleting the address does not affect `GET /api/orders/{id}`
+- **AND** historical orders without a shipping snapshot remain readable
+- **AND** a CUSTOMER querying another customer's order receives HTTP 404
+
 #### Scenario: CUSTOMER places a direct-buy order with explicit items
-- **WHEN** a CUSTOMER calls `POST /api/orders` with a non-empty `items` array (each `{productId, quantity}`)
+- **WHEN** a CUSTOMER calls `POST /api/orders` with a non-empty `items` array (each `{productId, quantity}`) and `fromCart` false or omitted
 - **THEN** the system creates an Order from exactly those items (captures price/stock snapshots, decrements product stock, returns 201), and does NOT read from or mutate the CUSTOMER's cart
 
 #### Scenario: CUSTOMER places a direct-buy order with insufficient stock
@@ -121,8 +142,9 @@ The system SHALL let CUSTOMERs place orders from their cart and read their own o
 - **THEN** the system returns HTTP 409 with `code=DOMAIN`, does not mutate any document, and does not touch the cart
 
 #### Scenario: CUSTOMER places an order without an items body
-- **WHEN** a CUSTOMER calls `POST /api/orders` with no request body (or an empty/absent `items` field)
-- **THEN** the system falls back to the existing cart-checkout behavior unchanged
+- **WHEN** a CUSTOMER calls `POST /api/orders` with no request body or with both `fromCart` and `items` omitted
+- **THEN** the system checks out the selected cart lines and retains unselected lines
+- **AND** explicitly sending either boolean value for `fromCart` requires both an address and a non-empty list of items
 
 #### Scenario: Order total includes shipping fee and discount
 - **WHEN** a CUSTOMER calls `POST /api/orders` with `shippingMethod` set to a paid option (顺丰速运 / 中通快递) and an item subtotal ≥ ¥100
@@ -137,12 +159,34 @@ The system SHALL let CUSTOMERs place orders from their cart and read their own o
 - **WHEN** a CUSTOMER's request body contains any field resembling a total/amount override
 - **THEN** the system computes `totalAmount` itself from items, shipping method, and discount rule, ignoring any client-submitted amount
 
+### Requirement: Optional MongoDB transactions for orders
+When `SEAFOOD_ORDERS_TRANSACTIONS=true`, order operations MUST use a replica set or sharded MongoDB cluster. An explicitly enabled standalone deployment MUST fail at startup. The default remains false for existing standalone installations.
+
+#### Scenario: Two sessions submit the same selected cart
+- **WHEN** two sessions of the same buyer submit identical cart lines concurrently in transaction mode
+- **THEN** only one order commits and its stock is reserved once
+- **AND** unrelated cart lines remain unchanged
+
+#### Scenario: A dependent write fails
+- **WHEN** cart cleanup fails during checkout, stock restoration fails during cancellation, or order and refund writes cannot both commit
+- **THEN** the transaction rolls back the related changes
+- **AND** the server does not start another checkout if the outcome of the commit is unknown
+
+### Requirement: Admin cookie session
+The admin UI SHALL log in using `POST /api/admin/auth/cookie-login` and restore the session using `GET /api/admin/auth/session`. Its access token is an HttpOnly cookie. Cookie-authenticated mutations require the session's `X-CSRF-Token` from `GET /api/admin/auth/csrf`.
+
+#### Scenario: A browser sends a mutation without the matching token
+- **WHEN** an admin cookie is the credential and the CSRF token is missing or incorrect
+- **THEN** the server replies with HTTP 403 and `CSRF_TOKEN_MISMATCH` before invoking the action
+
 ### Requirement: Admin BFF aggregation
 The system SHALL expose three aggregated read endpoints under `/api/admin/**` for the admin UI; each endpoint SHALL assemble data by calling the in-process application services (no network calls) and SHALL be restricted to ADMIN role.
 
 #### Scenario: Admin fetches order detail
 - **WHEN** an ADMIN calls `GET /api/admin/orders/{id}/detail`
-- **THEN** the system returns a single payload containing the order, the customer, and a populated `items[].product` for each line, with status 200
+- **THEN** the system returns HTTP 200 with the order snapshot, the latest refund if available, customer summary and current products
+- **AND** missing accounts or deleted products have null references and do not prevent the merchant viewing the original order
+- **AND** the dashboard, order list and CSV export omit the recipient address, phone and remark
 
 #### Scenario: Admin fetches product stats
 - **WHEN** an ADMIN calls `GET /api/admin/products/stats`
@@ -150,7 +194,10 @@ The system SHALL expose three aggregated read endpoints under `/api/admin/**` fo
 
 #### Scenario: Admin fetches the dashboard
 - **WHEN** an ADMIN calls `GET /api/admin/dashboard`
-- **THEN** the system returns `{ orderStats: { today, week, month }, productStats, topProducts[] }` with status 200
+- **THEN** the system returns order statistics, product statistics, recent order summaries, the seven-day trend, stock alerts and top products
+- **AND** `orderStats.awaitingShipment` counts every PAID order, including orders placed before today
+- **AND** today starts at midnight UTC+8. Only PAID, SHIPPED and COMPLETED orders placed today contribute to `gmvToday` and `avgOrderToday`
+- **AND** `productStats.outOfStock` counts products in OUT_OF_STOCK status. The ten lowest stock alerts exclude discontinued products
 
 #### Scenario: Non-admin calls a BFF endpoint
 - **WHEN** a CUSTOMER calls any `GET /api/admin/**` endpoint
@@ -249,58 +296,64 @@ Every endpoint under `/api/admin/**` (including BFF aggregation, admin product C
 - **THEN** every response is 200 (no `RATE_LIMITED` body), because `/api/products` is outside `/api/admin/**`
 
 ### Requirement: Admin product batch endpoints
-The system SHALL expose the following admin-side product batch endpoints, all restricted to `INTERNAL_OPERATOR` role:
-- `POST /api/admin/products/{id}/duplicate` — duplicate a product
-- `POST /api/admin/products/export` — export products matching a filter as CSV
-
-Both endpoints are detailed in the `admin-batch-operations` capability. The duplicate endpoint MUST return HTTP 201 with the new product; the export endpoint MUST return a streamed CSV response with `Content-Type: text/csv; charset=utf-8`.
+The ADMIN interface supports duplication, inventory updates and CSV export.
 
 #### Scenario: Duplicate a product
-- **WHEN** an `INTERNAL_OPERATOR` calls `POST /api/admin/products/{id}/duplicate` for an existing product
-- **THEN** the system creates a new product with name "{sourceName} (副本)" and `status=OUT_OF_STOCK`
-- **AND** returns HTTP 201 with the new product
+- **WHEN** an ADMIN calls `POST /api/admin/products/{id}/duplicate` for an existing product
+- **THEN** a new product is created with name "{sourceName} (副本)", zero stock, new SKU IDs and `status=OUT_OF_STOCK`
+- **AND** the response is HTTP 201 with a location for the new product
 
-#### Scenario: Export products with filter
-- **WHEN** an `INTERNAL_OPERATOR` calls `POST /api/admin/products/export` with `{ category: "鱼类" }`
-- **THEN** the response is a streamed CSV containing only products in category "鱼类"
-- **AND** the response includes `Content-Disposition: attachment; filename="products-<timestamp>.csv"`
+#### Scenario: Edit a product after checkout
+- **WHEN** a product edit includes an obsolete `expectedUpdatedAt`
+- **THEN** the server returns HTTP 409 and leaves the newly reserved stock intact
+
+#### Scenario: Delete a referenced product
+- **WHEN** an ADMIN tries to delete a product required by a pending, paid or refunding order, or referenced by a banner
+- **THEN** the server returns HTTP 409 and retains the product
+
+#### Scenario: Export products by category
+- **WHEN** an ADMIN calls `GET /api/admin/products/export?category=鱼类`
+- **THEN** the response is a UTF-8 CSV of matching products named `products.csv`
 
 ---
 
 ### Requirement: Admin image upload endpoint
-The system SHALL expose `POST /api/admin/uploads` accepting multipart/form-data with one or more image files (MIME types `image/jpeg` / `image/png` / `image/webp`, max 5 MB each). The endpoint is restricted to `INTERNAL_OPERATOR` role. The response MUST be JSON of shape `{ urls: ["..."] }`. The system MUST be configurable to use either local disk (default) or object storage (OSS/S3) via `app.uploads.backend`.
+`POST /api/admin/uploads` accepts 1 to 9 multipart files under `files` for an ADMIN. Accepted MIME types are JPEG, PNG and WebP. The limit is 5 MiB per image. Local storage uses `SEAFOOD_UPLOAD_DIR`.
 
 #### Scenario: Upload one image
-- **WHEN** an `INTERNAL_OPERATOR` uploads one 1 MB JPEG
-- **THEN** the system returns HTTP 200 with `{ urls: ["https://cdn.example.com/products/<uuid>.jpg"] }`
+- **WHEN** an ADMIN uploads one 1 MiB JPEG
+- **THEN** the server returns HTTP 200 with a `files` array containing `url`, `size` and `mime`
+- **AND** the storefront resolves relative upload paths against the API origin
 
 #### Scenario: Oversize file rejected
-- **WHEN** the operator uploads a 10 MB file
-- **THEN** the system returns HTTP 413 with `code: "FILE_TOO_LARGE"`
+- **WHEN** the operator submits a file larger than 5 MiB
+- **THEN** the server returns HTTP 413 with `code: "FILE_TOO_LARGE"`
+- **AND** no image from the invalid batch is retained
 
 ---
 
-### Requirement: Admin order batch endpoints
-The system SHALL expose the following admin-side order batch endpoints, all restricted to `INTERNAL_OPERATOR` role:
-- `POST /api/admin/orders/batch-ship` — bulk ship up to 100 PAID orders
-- `POST /api/admin/orders/{id}/print-picklist` — return a PDF picklist for one PAID order
-- `GET /api/admin/orders/export?status=&from=&to=&format=csv` — export orders as CSV
+### Requirement: Admin order operations
+The ADMIN endpoints support shipping, cancellation of unpaid orders, printing and export. Carrier and tracking number must be supplied together. Each batch entry commits independently.
 
-The bulk ship endpoint MUST attempt each order independently, returning `{ succeeded: List<String>, failed: List<{ orderId, reason }> }` rather than aborting on first failure. The print-picklist endpoint MUST return `Content-Type: application/pdf` with `Content-Disposition: inline; filename="picklist-<orderId>.pdf"`.
+#### Scenario: Filter before paging or exporting
+- **WHEN** an ADMIN selects a status or exact order ID
+- **THEN** `GET /api/admin/orders` filters by `status` and `orderId` before pagination
+- **AND** `GET /api/admin/orders/export` accepts the same filters and returns up to 500 of the latest matching orders as UTF-8 CSV
+- **AND** `GET /api/admin/products/export` accepts the product list's `category` and `status` filters
 
 #### Scenario: Mixed batch outcome
-- **WHEN** the operator submits `{ orderIds: ["ord-1", "ord-2", "ord-3"] }` where ord-1 and ord-3 are PAID, ord-2 is SHIPPED
-- **THEN** the system ships ord-1 and ord-3, skips ord-2
-- **AND** returns `{ succeeded: ["ord-1", "ord-3"], failed: [{ orderId: "ord-2", reason: "INVALID_STATE" }] }`
+- **WHEN** an ADMIN submits 1 to 50 distinct order IDs to `POST /api/admin/orders/batch-ship`
+- **THEN** each eligible PAID order is shipped and failures are reported per order in `failed`
+- **AND** the response contains `successIds`, `failed`, `total`, `successCount` and `failedCount`
+
+#### Scenario: Ship and supplement tracking
+- **WHEN** an ADMIN submits `POST /api/admin/orders/{id}/ship` for a PAID order
+- **THEN** it transitions to SHIPPED, optionally with carrier and tracking number
+- **AND** `POST /api/admin/orders/{id}/tracking` can add the missing pair once to a shipped order with no tracking
 
 #### Scenario: Picklist generation
-- **WHEN** the operator requests the picklist for a PAID order
-- **THEN** the response is a PDF stream
-- **AND** the response `Content-Disposition` is `inline; filename="picklist-<orderId>.pdf"`
-
-#### Scenario: Order export with date range
-- **WHEN** the operator requests `/api/admin/orders/export?from=2026-06-01&to=2026-06-13&format=csv`
-- **THEN** the response is a streamed CSV containing only orders in the date range
+- **WHEN** the operator calls `GET /api/admin/orders/{id}/print-picklist`
+- **THEN** the response is printable HTML with the order snapshot and escaped user text
 
 ---
 
@@ -308,10 +361,10 @@ The bulk ship endpoint MUST attempt each order independently, returning `{ succe
 The system SHALL expose the following customer-side order action endpoints:
 - `POST /api/orders/{id}/cancel` — cancel a `PENDING` order
 - `POST /api/orders/{id}/pay` — pay a `PENDING` order
-- `POST /api/orders/{id}/remind-ship` — send a remind-ship notification on a `PAID` order (derived; no domain state change)
+- `POST /api/orders/{id}/remind-ship` — record the first reminder on a `PAID` order and return 204 without changing its status
 - `POST /api/orders/{id}/confirm-receive` — confirm receipt on a `SHIPPED` order (transitions to `COMPLETED`)
 - `POST /api/orders/{id}/rebuy` — re-buy from any terminal-state order (returns cart items)
-- `POST /api/orders/{id}/refund` — request refund on a `PAID` or `COMPLETED` order
+- `POST /api/orders/{id}/refund` — request refund on a `PAID`, `SHIPPED` or `COMPLETED` order
 - `GET /api/orders/{id}/tracking` — fetch the tracking value object (returns `null` if not yet shipped)
 
 Each endpoint MUST return HTTP 409 with `code: "INVALID_STATE"` if the current `Order.status` is not in the allowed set for that action. The detailed transition matrix is defined in the `order-customer-state-machine` capability.
@@ -359,22 +412,18 @@ The `OrderStatus` enum SHALL include the new value `REFUNDING`. The existing val
 ---
 
 ### Requirement: Refund sub-aggregate
-The system SHALL introduce a new `Refund` aggregate with fields: `id` (UUID), `orderId` (UUID, FK to Order), `userId` (UUID), `reason` (string, 1-200 chars), `amount` (BigDecimal, > 0), `status` (enum: `REQUESTED`, `APPROVED`, `REJECTED`), `requestedAt` (Instant), `processedAt` (Instant, nullable), `processedBy` (UUID, nullable — operator id), `rejectionReason` (string, nullable). The `Refund` aggregate MUST be persisted in its own MongoDB collection `refunds`.
+A refund stores the order ID, buyer ID, original order status, amount, request reason, timestamps and review status. The reviewer's rejection reason is stored separately in `rejectReason`.
 
-#### Scenario: Refund created on request
-- **WHEN** a customer submits a refund request
-- **THEN** the system creates a `Refund` document with `status: "REQUESTED"`
-- **AND** links the parent order via `Order.refundId`
+#### Scenario: The merchant rejects a request
+- **WHEN** a refund is rejected with a nonblank reason
+- **THEN** the order returns to its prior PAID, SHIPPED or COMPLETED status
+- **AND** the buyer and ADMIN can see the decision in `latestRefund` on the order detail and the buyer can submit a new request
 
-#### Scenario: Refund approval
-- **WHEN** an admin operator calls `POST /api/admin/orders/{id}/refund/approve`
-- **THEN** the system updates the `Refund` to `status: "APPROVED"`, sets `processedAt` and `processedBy`
-- **AND** transitions the parent order to `REFUNDED`
-
-#### Scenario: Refund rejection
-- **WHEN** an admin operator calls `POST /api/admin/orders/{id}/refund/reject` with a non-empty reason
-- **THEN** the system updates the `Refund` to `status: "REJECTED"`, sets `processedAt`, `processedBy`, and `rejectionReason`
-- **AND** transitions the parent order back to its prior status (e.g. `PAID` or `COMPLETED`)
+#### Scenario: The merchant approves a request
+- **WHEN** a pending request is approved
+- **THEN** the order transitions to REFUNDED
+- **AND** inventory is automatically restored only for a full refund of a previously PAID, unshipped order
+- **AND** a second approval cannot restore inventory again
 
 ---
 
@@ -419,25 +468,21 @@ The system MUST reject product create/update payloads with duplicate `spec` valu
 ---
 
 ### Requirement: Admin refund review endpoints
-The system SHALL expose the following admin-side refund review endpoints, restricted to `INTERNAL_OPERATOR` role:
-- `POST /api/admin/orders/{id}/refund/approve` — approve a pending refund
-- `POST /api/admin/orders/{id}/refund/reject` — reject a pending refund (mandatory reason, 1-200 chars)
-
-Both endpoints MUST return HTTP 409 `code: "INVALID_STATE"` if the order is not in `REFUNDING` status.
+`GET /api/admin/refunds` lists refunds filtered by `status` and optional `orderId`. Review actions use the refund ID.
 
 #### Scenario: Approve a pending refund
-- **WHEN** an operator calls `POST /api/admin/orders/{id}/refund/approve` on a REFUNDING order
-- **THEN** the system transitions the order to `REFUNDED`
-- **AND** returns HTTP 200
+- **WHEN** an ADMIN calls `POST /api/admin/refunds/{id}/approve` on the current request
+- **THEN** the system returns HTTP 200 and transitions the parent order to REFUNDED
 
-#### Scenario: Reject with empty reason rejected
-- **WHEN** the operator calls `POST /api/admin/orders/{id}/refund/reject` with an empty reason
-- **THEN** the system returns HTTP 400 with `code: "VALIDATION"` and `fieldErrors.reason: "请填写拒绝原因"`
+#### Scenario: Reject a pending refund
+- **WHEN** an ADMIN calls `POST /api/admin/refunds/{id}/reject` with a reason in the JSON body or legacy query parameter
+- **THEN** the server requires a nonblank reason of at most 200 characters
+- **AND** missing or invalid reasons return HTTP 409 without changing either record
 
 ---
 
 ### Requirement: Customer order state-transition endpoints contract
-The four customer-side state-transition endpoints MUST conform to the following contract. Each endpoint MUST return HTTP 200 on a successful transition, and HTTP 409 with `code: "INVALID_STATE"` if the current `Order.status` is not in the action's allowed-from set (as defined in the `order-customer-state-machine` capability).
+The customer-side endpoints return HTTP 200 on success except for refund creation (201) and shipping reminders (204). Disallowed transitions return HTTP 409.
 
 | Endpoint | Allowed from | Target state | Side effect | Counter |
 |---|---|---|---|---|
@@ -445,11 +490,11 @@ The four customer-side state-transition endpoints MUST conform to the following 
 | `POST /api/orders/{id}/pay` | `PENDING` | `PAID` | Capture payment (stub — increment counter only) | `orders.paid{paymentMethod="wechat", amountBucket}` |
 | `POST /api/orders/{id}/confirm-receive` | `SHIPPED` | `COMPLETED` | None | `orders.completed` (new) |
 | `POST /api/orders/{id}/rebuy` | `COMPLETED` / `CANCELLED` / `REFUNDED` | (no state change) | Returns cart items; caller adds to cart | `orders.rebuy` (new) |
-| `POST /api/orders/{id}/refund` | `PAID` / `COMPLETED` | `REFUNDING` | Creates Refund aggregate, sets `Order.refundId` | `orders.refunding{reason="customer"}` |
-| `POST /api/orders/{id}/remind-ship` | `PAID` | (no state change) | Send notification (stub) | `orders.remind_ship` (new) |
+| `POST /api/orders/{id}/refund` | `PAID` / `SHIPPED` / `COMPLETED` | `REFUNDING` | Creates Refund aggregate, sets `Order.refundId` | `orders.refunding{reason="customer"}` |
+| `POST /api/orders/{id}/remind-ship` | `PAID` | (no state change) | Record the first reminder for the admin UI | `orders.remind_ship` (new) |
 | `GET /api/orders/{id}/tracking` | (any) | n/a | Returns `{ tracking: Tracking | null }` | (no counter) |
 
-Each endpoint MUST be reachable only by the order's owning customer (or any ADMIN). The `OrderService` MUST route all transitions through a single `transition(orderId, action, principal)` method that looks up the action in a `Map<OrderAction, TransitionRule>` and emits the appropriate counter via `OrderMetrics`.
+Each endpoint MUST be reachable only by the order's owning customer or an ADMIN.
 
 #### Scenario: Customer cancels a PENDING order
 - **WHEN** the customer calls `POST /api/orders/{id}/cancel` on a PENDING order
@@ -476,13 +521,13 @@ Each endpoint MUST be reachable only by the order's owning customer (or any ADMI
 - **THEN** the system returns HTTP 409 with `code: "INVALID_STATE"` and a message "Only SHIPPED orders can be confirmed received"
 
 #### Scenario: Customer requests a refund on a PAID order
-- **WHEN** the customer calls `POST /api/orders/{id}/refund` with `{ reason: "..." }` on a PAID order
+- **WHEN** the customer calls `POST /api/orders/{id}/refund` with a positive `amount` and nonblank `reason` on a PAID order
 - **THEN** the system creates a `Refund` aggregate with `status: REQUESTED`
 - **AND** transitions the parent order to `REFUNDING`
 - **AND** sets `Order.refundId` to the new Refund's id
-- **AND** returns HTTP 201 with `{ refundId: "..." }`
+- **AND** returns HTTP 201 with a refund object containing `id`
 
-#### Scenario: Customer rebusies a COMPLETED order
+#### Scenario: Customer rebuys a COMPLETED order
 - **WHEN** the customer calls `POST /api/orders/{id}/rebuy` on a COMPLETED order
 - **THEN** the system returns HTTP 200 with a JSON array of `CartItem` objects (`productId`, `quantity`, `skuId` if applicable)
 - **AND** the order's status is unchanged
