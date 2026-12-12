@@ -84,7 +84,7 @@ class OrderServiceSliceTest {
     void batchShip_partialFailure_reportsCounts() {
         when(orderRepository.findById("o-1")).thenReturn(Optional.of(docWithStatus("o-1", "PAID")));
         when(orderRepository.findById("o-missing")).thenReturn(Optional.empty());
-        when(orderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(orderRepository.shipIfUntracked(anyString(), anyString(), any(), any())).thenReturn(1L);
 
         BatchShipResponse resp = orderService.batchShip(List.of("o-1", "o-missing"), "SF", "TRK");
 

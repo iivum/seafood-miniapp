@@ -94,7 +94,7 @@ class OrderServiceStateMachineSliceTest {
     void confirmReceive_shippedOrder_succeeds() {
         when(orderRepository.findById("o-1"))
             .thenReturn(Optional.of(doc("o-1", "SHIPPED")));
-        when(orderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(orderRepository.updateStatusIfCurrent(anyString(), anyString(), anyString(), any(), any())).thenReturn(1L);
 
         var resp = orderService.confirmReceive("o-1");
 

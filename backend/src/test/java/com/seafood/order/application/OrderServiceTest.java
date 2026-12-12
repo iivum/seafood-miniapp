@@ -4,6 +4,7 @@ import com.seafood.order.api.dto.CartItemRequest;
 import com.seafood.order.api.dto.OrderResponse;
 import com.seafood.order.domain.SalesSummary;
 import com.seafood.order.domain.CartItem;
+import com.seafood.order.domain.OrderTracking;
 import com.seafood.order.infra.CartDocument;
 import com.seafood.order.infra.CartRepository;
 import com.seafood.order.infra.OrderDocument;
@@ -32,6 +33,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -56,6 +59,9 @@ class OrderServiceTest {
         when(orderRepo.updateStatusIfCurrent(anyString(), anyString(), anyString(), any(), any())).thenReturn(1L);
         // 4.7 引入 — 注入 RefundRepository(5 参构造)
         refundRepo = mock(RefundRepository.class);
+        when(orderRepo.shipIfUntracked(anyString(), anyString(), any(), any())).thenReturn(1L);
+        when(orderRepo.updateRefundIfCurrent(anyString(), anyString(), any(), anyString(), any(), any())).thenReturn(1L);
+        when(refundRepo.updateStatusIfCurrent(anyString(), eq("REQUESTED"), anyString(), any(), any())).thenReturn(1L);
         // PR #3 3.x:SimpleMeterRegistry in-memory,与 Spring Boot Actuator 默认
         // 装配的 MeterRegistry 类型兼容;counter().count() 直接可读,断言语义直白。
         meterRegistry = new SimpleMeterRegistry();
@@ -359,8 +365,6 @@ class OrderServiceTest {
         doc.setCreatedAt(Instant.now());
         doc.setUpdatedAt(Instant.now());
         when(orderRepo.findById("o1")).thenReturn(Optional.of(doc));
-        when(orderRepo.save(any(OrderDocument.class))).thenAnswer(inv -> inv.getArgument(0));
-
         OrderResponse res = service.ship("o1");
         assertThat(res.status()).isEqualTo("SHIPPED");
     }
@@ -648,14 +652,6 @@ class OrderServiceTest {
             d.setId("r1");
             return d;
         });
-        when(orderRepo.save(any(OrderDocument.class))).thenAnswer(inv -> {
-            OrderDocument saved = inv.getArgument(0);
-            // 4.20 同步回原 doc 引用,让 test 看到最新 status(4.7 老测试假设 save
-            // 就地修改原 doc;真实 MongoDB driver 行为同理,只是 mock 需要显式同步)
-            order.setStatus(saved.getStatus());
-            order.setRefundId(saved.getRefundId());
-            return saved;
-        });
 
         com.seafood.order.api.dto.RefundResponse res = service.requestRefund(
                 "o1", new BigDecimal("100.00"), "海鲜质量有问题");
@@ -663,10 +659,8 @@ class OrderServiceTest {
         assertThat(res.id()).isEqualTo("r1");
         assertThat(res.status()).isEqualTo("REQUESTED");
         assertThat(res.amount()).isEqualByComparingTo("100.00");
-        // 同步:Order 状态应改为 REFUNDING
-        assertThat(order.getStatus()).isEqualTo("REFUNDING");
-        // 4.20 同步:refundId 应挂到 Order 上
-        assertThat(order.getRefundId()).isEqualTo("r1");
+        verify(orderRepo).updateRefundIfCurrent(eq("o1"), eq("COMPLETED"), isNull(),
+                eq("REFUNDING"), eq("r1"), any(Instant.class));
     }
 
     @Test
@@ -736,7 +730,6 @@ class OrderServiceTest {
             d.setId("r-new");
             return d;
         });
-        when(orderRepo.save(any(OrderDocument.class))).thenAnswer(inv -> inv.getArgument(0));
 
         com.seafood.order.api.dto.RefundResponse res = service.requestRefund(
                 "o1", new BigDecimal("50"), "补一次");
@@ -769,16 +762,14 @@ class OrderServiceTest {
         loginAs("admin", com.seafood.shared.security.Role.ADMIN);
         when(refundRepo.findById("r1")).thenReturn(Optional.of(requestedRefund("r1", "o1", "u1")));
         when(orderRepo.findById("o1")).thenReturn(Optional.of(refundingOrder("o1", "u1")));
-        when(refundRepo.save(any(RefundDocument.class))).thenAnswer(inv -> inv.getArgument(0));
-        when(orderRepo.save(any(OrderDocument.class))).thenAnswer(inv -> inv.getArgument(0));
 
         com.seafood.order.api.dto.RefundResponse res = service.approveRefund("r1");
 
         assertThat(res.status()).isEqualTo("APPROVED");
-        // 同步:Order 应转 REFUNDED
-        org.mockito.ArgumentCaptor<OrderDocument> cap = org.mockito.ArgumentCaptor.forClass(OrderDocument.class);
-        org.mockito.Mockito.verify(orderRepo).save(cap.capture());
-        assertThat(cap.getValue().getStatus()).isEqualTo("REFUNDED");
+        verify(refundRepo).updateStatusIfCurrent(eq("r1"), eq("REQUESTED"), eq("APPROVED"),
+                isNull(), any(Instant.class));
+        verify(orderRepo).updateRefundIfCurrent(eq("o1"), eq("REFUNDING"), isNull(),
+                eq("REFUNDED"), isNull(), any(Instant.class));
     }
 
     @Test
@@ -798,16 +789,14 @@ class OrderServiceTest {
         loginAs("admin", com.seafood.shared.security.Role.ADMIN);
         when(refundRepo.findById("r1")).thenReturn(Optional.of(requestedRefund("r1", "o1", "u1")));
         when(orderRepo.findById("o1")).thenReturn(Optional.of(refundingOrder("o1", "u1")));
-        when(refundRepo.save(any(RefundDocument.class))).thenAnswer(inv -> inv.getArgument(0));
-        when(orderRepo.save(any(OrderDocument.class))).thenAnswer(inv -> inv.getArgument(0));
 
         com.seafood.order.api.dto.RefundResponse res = service.rejectRefund("r1", "已签收 7 天,超售后期");
 
         assertThat(res.status()).isEqualTo("REJECTED");
-        // 同步:Order 应回退 COMPLETED(不是 CANCELLED — 业务含义不同)
-        org.mockito.ArgumentCaptor<OrderDocument> cap = org.mockito.ArgumentCaptor.forClass(OrderDocument.class);
-        org.mockito.Mockito.verify(orderRepo).save(cap.capture());
-        assertThat(cap.getValue().getStatus()).isEqualTo("COMPLETED");
+        verify(refundRepo).updateStatusIfCurrent(eq("r1"), eq("REQUESTED"), eq("REJECTED"),
+                eq("已签收 7 天,超售后期"), any(Instant.class));
+        verify(orderRepo).updateRefundIfCurrent(eq("o1"), eq("REFUNDING"), isNull(),
+                eq("COMPLETED"), isNull(), any(Instant.class));
     }
 
     @Test
@@ -849,7 +838,6 @@ class OrderServiceTest {
         loginAs("admin", com.seafood.shared.security.Role.ADMIN);
         when(orderRepo.findById("o1")).thenReturn(Optional.of(paidOrder("o1", "u1")));
         when(orderRepo.findById("o2")).thenReturn(Optional.of(paidOrder("o2", "u2")));
-        when(orderRepo.save(any(OrderDocument.class))).thenAnswer(inv -> inv.getArgument(0));
 
         com.seafood.bff.admin.dto.BatchShipResponse res = service.batchShip(
                 List.of("o1", "o2"), null, null);
@@ -860,7 +848,7 @@ class OrderServiceTest {
         assertThat(res.successIds()).containsExactly("o1", "o2");
         // 验证两个单都被持久化
         org.mockito.Mockito.verify(orderRepo, org.mockito.Mockito.times(2))
-                .save(any(OrderDocument.class));
+                .shipIfUntracked(anyString(), eq("PAID"), isNull(), any(Instant.class));
     }
 
     @Test
@@ -871,7 +859,6 @@ class OrderServiceTest {
         when(orderRepo.findById("o1")).thenReturn(Optional.of(paidOrder("o1", "u1")));
         when(orderRepo.findById("o2")).thenReturn(Optional.of(pendingOrder("o2", "u1", new BigDecimal("50"))));
         when(orderRepo.findById("o3")).thenReturn(Optional.empty());
-        when(orderRepo.save(any(OrderDocument.class))).thenAnswer(inv -> inv.getArgument(0));
 
         com.seafood.bff.admin.dto.BatchShipResponse res = service.batchShip(
                 List.of("o1", "o2", "o3"), null, null);
@@ -891,20 +878,14 @@ class OrderServiceTest {
     void batchShip_withCarrierAndTracking_attachesTracking() {
         loginAs("admin", com.seafood.shared.security.Role.ADMIN);
         when(orderRepo.findById("o1")).thenReturn(Optional.of(paidOrder("o1", "u1")));
-        when(orderRepo.save(any(OrderDocument.class))).thenAnswer(inv -> inv.getArgument(0));
 
         service.batchShip(List.of("o1"), "顺丰", "SF123");
 
-        // 验证保存的 OrderDocument 状态 SHIPPED + tracking 已挂
-        org.mockito.ArgumentCaptor<OrderDocument> cap =
-                org.mockito.ArgumentCaptor.forClass(OrderDocument.class);
-        org.mockito.Mockito.verify(orderRepo).save(cap.capture());
-        OrderDocument saved = cap.getValue();
-        assertThat(saved.getStatus()).isEqualTo("SHIPPED");
-        assertThat(saved.getTracking()).isNotNull();
-        assertThat(saved.getTracking().carrier()).isEqualTo("顺丰");
-        assertThat(saved.getTracking().trackingNumber()).isEqualTo("SF123");
-        assertThat(saved.getTracking().events()).hasSize(1);
+        var cap = org.mockito.ArgumentCaptor.forClass(OrderTracking.class);
+        verify(orderRepo).shipIfUntracked(eq("o1"), eq("PAID"), cap.capture(), any(Instant.class));
+        assertThat(cap.getValue().carrier()).isEqualTo("顺丰");
+        assertThat(cap.getValue().trackingNumber()).isEqualTo("SF123");
+        assertThat(cap.getValue().events()).hasSize(1);
     }
 
     @Test
@@ -933,8 +914,6 @@ class OrderServiceTest {
         loginAs("admin", com.seafood.shared.security.Role.ADMIN);
         when(refundRepo.findById("r1")).thenReturn(Optional.of(requestedRefund("r1", "o1", "u1")));
         when(orderRepo.findById("o1")).thenReturn(Optional.of(refundingOrder("o1", "u1")));
-        when(refundRepo.save(any(RefundDocument.class))).thenAnswer(inv -> inv.getArgument(0));
-        when(orderRepo.save(any(OrderDocument.class))).thenAnswer(inv -> inv.getArgument(0));
 
         service.approveRefund("r1");
 
@@ -952,8 +931,6 @@ class OrderServiceTest {
         loginAs("admin", com.seafood.shared.security.Role.ADMIN);
         when(refundRepo.findById("r1")).thenReturn(Optional.of(requestedRefund("r1", "o1", "u1")));
         when(orderRepo.findById("o1")).thenReturn(Optional.of(refundingOrder("o1", "u1")));
-        when(refundRepo.save(any(RefundDocument.class))).thenAnswer(inv -> inv.getArgument(0));
-        when(orderRepo.save(any(OrderDocument.class))).thenAnswer(inv -> inv.getArgument(0));
 
         service.rejectRefund("r1", "已超售后期");
 
@@ -978,8 +955,6 @@ class OrderServiceTest {
             when(refundRepo.findById("r1")).thenReturn(Optional.of(req));
             when(orderRepo.findById("o1")).thenReturn(
                     Optional.of(refundingOrderWithTotal("o1", "u1", c.amount())));
-            when(refundRepo.save(any(RefundDocument.class))).thenAnswer(inv -> inv.getArgument(0));
-            when(orderRepo.save(any(OrderDocument.class))).thenAnswer(inv -> inv.getArgument(0));
 
             service.approveRefund("r1");
 
@@ -1128,7 +1103,6 @@ class OrderServiceTest {
     void transition_confirmReceive_onShippedOrder_flipsToCompletedAndIncrementsCounter() {
         loginAs("u1", com.seafood.shared.security.Role.CUSTOMER);
         when(orderRepo.findById("o1")).thenReturn(Optional.of(shippedOrderFor("o1", "u1")));
-        when(orderRepo.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         OrderResponse resp = service.transition("o1", com.seafood.order.domain.OrderAction.CONFIRM_RECEIVE);
 
@@ -1212,7 +1186,6 @@ class OrderServiceTest {
         // PENDING 起点
         OrderDocument doc = pendingOrder("o1", "u1", new BigDecimal("200.00"));
         when(orderRepo.findById("o1")).thenReturn(Optional.of(doc));
-        when(orderRepo.save(any(OrderDocument.class))).thenAnswer(inv -> inv.getArgument(0));
 
         // 1. PENDING → PAID(pay action)
         OrderResponse paid = service.transition("o1", com.seafood.order.domain.OrderAction.PAY);

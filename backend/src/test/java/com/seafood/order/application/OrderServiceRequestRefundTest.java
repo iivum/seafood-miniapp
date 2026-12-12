@@ -28,6 +28,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -95,7 +97,8 @@ class OrderServiceRequestRefundTest {
         when(orderRepository.findById("o-1")).thenReturn(Optional.of(orderDoc("o-1", "u1", "COMPLETED")));
         when(refundRepository.existsByOrderIdAndStatus("o-1", "REQUESTED")).thenReturn(false);
         when(refundRepository.save(any())).thenReturn(refundDoc("ref-1", "o-1", "u1"));
-        when(orderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(orderRepository.updateRefundIfCurrent(eq("o-1"), eq("COMPLETED"), isNull(),
+                eq("REFUNDING"), eq("ref-1"), any(Instant.class))).thenReturn(1L);
 
         RefundResponse resp = orderService.requestRefund("o-1", new BigDecimal("198.00"), "质量问题");
 

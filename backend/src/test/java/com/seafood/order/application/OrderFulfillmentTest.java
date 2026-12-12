@@ -31,6 +31,8 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -149,7 +151,7 @@ class OrderFulfillmentTest {
     @Test
     void trackingCanOnlyBeAddedToShippedOrdersWithNoPreviousNumber() {
         when(orders.findById("o1")).thenReturn(Optional.of(order("SHIPPED")));
-        when(orders.save(any(OrderDocument.class))).thenAnswer(call -> call.getArgument(0));
+        when(orders.shipIfUntracked(eq("o1"), eq("SHIPPED"), any(), any(Instant.class))).thenReturn(1L);
         var tracked = service.addTracking("o1", " 顺丰 ", " SF100 ");
         assertThat(tracked.tracking().carrier()).isEqualTo("顺丰");
         assertThat(tracked.tracking().trackingNumber()).isEqualTo("SF100");
@@ -161,7 +163,7 @@ class OrderFulfillmentTest {
         assertThatThrownBy(() -> service.addTracking("o1", "顺丰", "SF200")).isInstanceOf(DomainException.class);
         assertThatThrownBy(() -> service.addTracking("o1", null, null)).isInstanceOf(DomainException.class)
                 .hasMessageContaining("请填写");
-        verify(orders).save(any(OrderDocument.class));
+        verify(orders).shipIfUntracked(eq("o1"), eq("SHIPPED"), eq(tracked.tracking()), any(Instant.class));
     }
 
     @Test
@@ -185,11 +187,64 @@ class OrderFulfillmentTest {
         current.setRefundId("r1");
         when(orders.findById("o1")).thenReturn(Optional.of(current));
         when(refunds.findById("r1")).thenReturn(Optional.of(refund(original, amount)));
-        when(refunds.save(any(RefundDocument.class))).thenAnswer(call -> call.getArgument(0));
+        when(refunds.updateStatusIfCurrent(eq("r1"), eq("REQUESTED"), eq("APPROVED"), isNull(),
+                any(Instant.class))).thenReturn(1L);
+        when(orders.updateRefundIfCurrent(eq("o1"), eq("REFUNDING"), eq("r1"),
+                eq("REFUNDED"), eq("r1"), any(Instant.class))).thenReturn(1L);
         when(products.restoreStock("fish", 2)).thenReturn(1L);
         assertThat(service.approveRefund("r1").status()).isEqualTo("APPROVED");
         if (restock) verify(products).restoreStock("fish", 2);
         else verifyNoInteractions(products);
+    }
+
+    @Test
+    void staleShipmentAndConfirmationCannotReplaceAnActiveRefund() {
+        when(orders.findById("o1")).thenReturn(Optional.of(order("PAID")));
+        assertThatThrownBy(() -> service.ship("o1", "顺丰", "SF100"))
+                .isInstanceOf(DomainException.class).hasMessageContaining("变更");
+        when(orders.findById("o1")).thenReturn(Optional.of(order("SHIPPED")));
+        assertThatThrownBy(() -> service.confirmReceive("o1"))
+                .isInstanceOf(DomainException.class).hasMessageContaining("变更");
+        verify(orders, never()).save(any(OrderDocument.class));
+        verifyNoInteractions(products, refunds);
+    }
+
+    @Test
+    void losingToShipmentRemovesOnlyTheNewUnlinkedRequest() {
+        when(orders.findById("o1")).thenReturn(Optional.of(order("PAID")));
+        when(refunds.save(any(RefundDocument.class))).thenReturn(refund("PAID", "102"));
+        assertThatThrownBy(() -> service.requestRefund("o1", new BigDecimal("102"), "临时出差"))
+                .isInstanceOf(DomainException.class).hasMessageContaining("变更");
+        verify(refunds).deleteByIdAndStatus("r1", "REQUESTED");
+        verifyNoInteractions(products);
+    }
+
+    @Test
+    void losingAReviewDoesNotWriteTheOrderOrRestock() {
+        var current = order("REFUNDING");
+        current.setRefundId("r1");
+        when(orders.findById("o1")).thenReturn(Optional.of(current));
+        when(refunds.findById("r1")).thenReturn(Optional.of(refund("PAID", "102")));
+        assertThatThrownBy(() -> service.approveRefund("r1"))
+                .isInstanceOf(DomainException.class).hasMessageContaining("退款状态已变更");
+        assertThatThrownBy(() -> service.rejectRefund("r1", "少凭证"))
+                .isInstanceOf(DomainException.class).hasMessageContaining("退款状态已变更");
+        verify(orders, never()).updateRefundIfCurrent(any(), any(), any(), any(), any(), any());
+        verifyNoInteractions(products);
+    }
+
+    @Test
+    void failedOrderTransitionReleasesOnlyThisDecisionAndNeverRestocks() {
+        var current = order("REFUNDING");
+        current.setRefundId("r1");
+        when(orders.findById("o1")).thenReturn(Optional.of(current));
+        when(refunds.findById("r1")).thenReturn(Optional.of(refund("PAID", "102")));
+        when(refunds.updateStatusIfCurrent(eq("r1"), eq("REQUESTED"), eq("APPROVED"),
+                isNull(), any(Instant.class))).thenReturn(1L);
+        assertThatThrownBy(() -> service.approveRefund("r1"))
+                .isInstanceOf(DomainException.class).hasMessageContaining("订单状态已变更");
+        verify(refunds).updateStatusIfCurrent("r1", "APPROVED", "REQUESTED", null, TIME);
+        verifyNoInteractions(products);
     }
 
     @Test
@@ -200,8 +255,8 @@ class OrderFulfillmentTest {
         when(refunds.findById("r1")).thenReturn(Optional.of(refund("PAID", "102")));
         assertThatThrownBy(() -> service.approveRefund("r1")).isInstanceOf(DomainException.class);
         assertThatThrownBy(() -> service.rejectRefund("r1", "凭证缺失")).isInstanceOf(DomainException.class);
-        verify(refunds, never()).save(any(RefundDocument.class));
-        verify(orders, never()).save(any(OrderDocument.class));
+        verify(refunds, never()).updateStatusIfCurrent(any(), any(), any(), any(), any());
+        verify(orders, never()).updateRefundIfCurrent(any(), any(), any(), any(), any(), any());
         verifyNoInteractions(products);
     }
 }

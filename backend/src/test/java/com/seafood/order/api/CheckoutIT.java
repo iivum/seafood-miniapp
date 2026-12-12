@@ -15,6 +15,7 @@ import com.seafood.shared.security.UserPrincipal;
 import com.seafood.user.domain.Address;
 import com.seafood.user.infra.UserDocument;
 import com.seafood.user.infra.UserRepository;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -41,8 +42,14 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 
 @Tag("docker")
 @Testcontainers
@@ -416,6 +423,141 @@ class CheckoutIT {
         mvc.post().uri(approve).exchange().assertThat().hasStatusOk();
         mvc.post().uri(approve).exchange().assertThat().hasStatus(409);
         assertThat(orders.findById(id).orElseThrow().getStatus()).isEqualTo("REFUNDED");
+        assertThat(products.findById("fish").orElseThrow().getStock()).isEqualTo(10);
+    }
+
+    // 用同一份 MongoDB 数据和关闭事务的服务模拟单机模式。仅同步最初两次读取，
+    // 两个请求看到相同旧状态后再竞争写入。全部更新、查询和库存操作仍走真实数据库。
+    private void raceWithoutTransactions(String id, Consumer<OrderService> first,
+                                         Consumer<OrderService> second) throws Exception {
+        var barrier = new CyclicBarrier(2);
+        var reads = new AtomicInteger();
+        OrderRepository gated = mock(OrderRepository.class, delegatesTo(orders));
+        doAnswer(call -> {
+            var snapshot = orders.findById(id);
+            if (reads.incrementAndGet() <= 2) barrier.await(10, TimeUnit.SECONDS);
+            return snapshot;
+        }).when(gated).findById(id);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var a = executor.submit(attempt(gated, first));
+            var b = executor.submit(attempt(gated, second));
+            assertThat(List.of(a.get(20, TimeUnit.SECONDS), b.get(20, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(true, false);
+        }
+    }
+
+    private Callable<Boolean> attempt(OrderRepository gated, Consumer<OrderService> action) {
+        return () -> {
+            login("admin");
+            try {
+                action.accept(new OrderService(gated, null, products, refunds, new SimpleMeterRegistry()));
+                return true;
+            } catch (DomainException conflict) {
+                assertThat(conflict.getMessage()).containsAnyOf("变更", "进行中");
+                return false;
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+        };
+    }
+
+    @Test
+    void standaloneConcurrentApprovalsRestockOnlyOnce() throws Exception {
+        String id = paidOrder();
+        String refund = orderService.requestRefund(id, new BigDecimal("102"), "出差").id();
+        raceWithoutTransactions(id, s -> s.approveRefund(refund), s -> s.approveRefund(refund));
+        assertThat(orders.findById(id).orElseThrow().getStatus()).isEqualTo("REFUNDED");
+        assertThat(refunds.findById(refund).orElseThrow().getStatus()).isEqualTo("APPROVED");
+        assertThat(products.findById("fish").orElseThrow().getStock()).isEqualTo(10);
+    }
+
+    @Test
+    void standaloneApprovalAndRejectionCannotBothSucceed() throws Exception {
+        String id = paidOrder();
+        String refund = orderService.requestRefund(id, new BigDecimal("102"), "出差").id();
+        raceWithoutTransactions(id, s -> s.approveRefund(refund), s -> s.rejectRefund(refund, "请补充凭证"));
+        var review = refunds.findById(refund).orElseThrow();
+        assertThat(review.getStatus()).isIn("APPROVED", "REJECTED");
+        boolean approved = "APPROVED".equals(review.getStatus());
+        var order = orders.findById(id).orElseThrow();
+        assertThat(order.getStatus()).isEqualTo(approved ? "REFUNDED" : "PAID");
+        assertThat(order.getRefundId()).isEqualTo(approved ? refund : null);
+        assertThat(review.getRejectReason()).isEqualTo(approved ? null : "请补充凭证");
+        assertThat(products.findById("fish").orElseThrow().getStock()).isEqualTo(approved ? 10 : 8);
+    }
+
+    @Test
+    void standaloneShipmentAndRefundCannotOverwriteEachOther() throws Exception {
+        String id = paidOrder();
+        raceWithoutTransactions(id, s -> s.ship(id, "顺丰", "SF102"),
+                s -> s.requestRefund(id, new BigDecimal("102"), "出差"));
+        var order = orders.findById(id).orElseThrow();
+        if ("SHIPPED".equals(order.getStatus())) {
+            assertThat(order.getTracking().trackingNumber()).isEqualTo("SF102");
+            assertThat(order.getRefundId()).isNull();
+            assertThat(refunds.count()).isZero();
+            assertThat(products.findById("fish").orElseThrow().getStock()).isEqualTo(8);
+        } else {
+            assertThat(order.getStatus()).isEqualTo("REFUNDING");
+            assertThat(order.getTracking()).isNull();
+            assertThat(refunds.findById(order.getRefundId()).orElseThrow().getOriginalOrderStatus())
+                    .isEqualTo("PAID");
+            orderService.approveRefund(order.getRefundId());
+            assertThat(products.findById("fish").orElseThrow().getStock()).isEqualTo(10);
+        }
+    }
+
+    @Test
+    void standaloneParallelRequestsLeaveOneLinkedRefund() throws Exception {
+        String id = paidOrder();
+        raceWithoutTransactions(id, s -> s.requestRefund(id, BigDecimal.TEN, "少货"),
+                s -> s.requestRefund(id, BigDecimal.ONE, "运费"));
+        var order = orders.findById(id).orElseThrow();
+        assertThat(order.getStatus()).isEqualTo("REFUNDING");
+        assertThat(refunds.findAll()).singleElement().satisfies(refund -> {
+            assertThat(refund.getId()).isEqualTo(order.getRefundId());
+            assertThat(refund.getStatus()).isEqualTo("REQUESTED");
+        });
+    }
+
+    @Test
+    void standaloneConcurrentTrackingKeepsOneNumber() throws Exception {
+        String id = paidOrder();
+        orderService.ship(id);
+        raceWithoutTransactions(id, s -> s.addTracking(id, "顺丰", "SF1"), s -> s.addTracking(id, "顺丰", "SF2"));
+        var order = orders.findById(id).orElseThrow();
+        assertThat(order.getStatus()).isEqualTo("SHIPPED");
+        assertThat(order.getTracking().trackingNumber()).isIn("SF1", "SF2");
+    }
+
+    @Test
+    void standaloneFailedOrderWriteRevertsOnlyThisRefundAndAllowsRetry() {
+        String id = paidOrder();
+        var standalone = new OrderService(orders, null, products, refunds, new SimpleMeterRegistry());
+        mongo.executeCommand(new Document("collMod", "orders")
+                .append("validator", Document.parse("{'status':{'$ne':'REFUNDING'}}")));
+        try {
+            assertThatThrownBy(() -> standalone.requestRefund(id, new BigDecimal("102"), "出差"))
+                    .isInstanceOf(org.springframework.dao.DataAccessException.class);
+            assertThat(refunds.count()).isZero();
+            assertThat(orders.findById(id).orElseThrow().getStatus()).isEqualTo("PAID");
+        } finally {
+            mongo.executeCommand(new Document("collMod", "orders").append("validator", new Document()));
+        }
+
+        var refund = standalone.requestRefund(id, new BigDecimal("102"), "出差");
+        mongo.executeCommand(new Document("collMod", "orders")
+                .append("validator", Document.parse("{'status':{'$ne':'REFUNDED'}}")));
+        try {
+            assertThatThrownBy(() -> standalone.approveRefund(refund.id()))
+                    .isInstanceOf(org.springframework.dao.DataAccessException.class);
+            assertThat(refunds.findById(refund.id()).orElseThrow().getStatus()).isEqualTo("REQUESTED");
+            assertThat(orders.findById(id).orElseThrow().getStatus()).isEqualTo("REFUNDING");
+            assertThat(products.findById("fish").orElseThrow().getStock()).isEqualTo(8);
+        } finally {
+            mongo.executeCommand(new Document("collMod", "orders").append("validator", new Document()));
+        }
+        standalone.approveRefund(refund.id());
         assertThat(products.findById("fish").orElseThrow().getStock()).isEqualTo(10);
     }
 

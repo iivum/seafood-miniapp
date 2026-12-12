@@ -1,5 +1,6 @@
 package com.seafood.order.infra;
 
+import com.seafood.order.domain.OrderTracking;
 import com.seafood.order.domain.SalesSummary;
 import org.springframework.data.mongodb.repository.Aggregation;
 import org.springframework.data.domain.Page;
@@ -37,4 +38,15 @@ public interface OrderRepository extends MongoRepository<OrderDocument, String> 
     @Query("{ '_id': ?0, 'status': ?1 }")
     @Update("{ '$set': { 'status': ?2, 'cancelReason': ?3, 'updatedAt': ?4 } }")
     long updateStatusIfCurrent(String id, String expectedStatus, String status, String reason, Instant updatedAt);
+
+    // PAID 发货与 SHIPPED 补单号共用。已有单号或已进入售后时都不能覆盖。
+    @Query("{ '_id': ?0, 'status': ?1, 'tracking': null }")
+    @Update("{ '$set': { 'status': 'SHIPPED', 'tracking': ?2, 'updatedAt': ?3 } }")
+    long shipIfUntracked(String id, String expectedStatus, OrderTracking tracking, Instant updatedAt);
+
+    // 同一订单可先后发起多次退款，审核时必须匹配本次申请。保留物流和催发货时间。
+    @Query("{ '_id': ?0, 'status': ?1, 'refundId': ?2 }")
+    @Update("{ '$set': { 'status': ?3, 'refundId': ?4, 'updatedAt': ?5 } }")
+    long updateRefundIfCurrent(String id, String expectedStatus, String expectedRefundId,
+                               String nextStatus, String nextRefundId, Instant updatedAt);
 }

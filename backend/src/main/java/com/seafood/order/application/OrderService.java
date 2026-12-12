@@ -45,6 +45,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * 订单服务(参见 specs/backend-api §Order lifecycle)。
@@ -454,9 +455,10 @@ public class OrderService {
 
     private OrderResponse shipOne(String orderId, OrderTracking tracking) {
         return transactions.execute(() -> {
-            Order shipped = load(orderId).markShipped(Instant.now());
+            Order previous = load(orderId);
+            Order shipped = previous.markShipped(Instant.now());
             if (tracking != null) shipped = shipped.attachTracking(tracking);
-            return OrderResponse.from(persistAndReturn(shipped));
+            return persistShipment(previous, shipped);
         });
     }
 
@@ -468,8 +470,16 @@ public class OrderService {
             if (!(order.status() instanceof OrderStatus.Shipped) || order.tracking() != null) {
                 throw new DomainException("仅已发货且没有物流记录的订单允许补录");
             }
-            return OrderResponse.from(persistAndReturn(order.attachTracking(tracking)));
+            return persistShipment(order, order.attachTracking(tracking));
         });
+    }
+
+    private OrderResponse persistShipment(Order previous, Order shipped) {
+        if (orders.shipIfUntracked(previous.id(), previous.status().code(), shipped.tracking(),
+                shipped.updatedAt()) != 1) {
+            throw new DomainException("订单状态或物流已变更，请刷新后再试");
+        }
+        return OrderResponse.from(shipped);
     }
 
     /** 整批参数先校验，再逐单独立提交。单笔业务失败不影响其它订单。 */
@@ -498,7 +508,7 @@ public class OrderService {
     private OrderResponse cancelAndRestock(String orderId, String reason) {
         Order o = loadVisibleOrder(orderId);
         Order next = o.cancel(reason, Instant.now());
-        OrderResponse resp = persistPaymentOrCancellation(o, next);
+        OrderResponse resp = persistStatus(o, next);
         restoreStock(o.items());
 
         // 业务埋点(PR #3 3.4):取消成功时累加。reason 规范化到低基数白名单
@@ -512,7 +522,7 @@ public class OrderService {
     public OrderResponse markPaid(String orderId) {
         Order o = load(orderId);
         Order next = o.markPaid(Instant.now());
-        OrderResponse resp = persistPaymentOrCancellation(o, next);
+        OrderResponse resp = persistStatus(o, next);
 
         // 业务埋点(PR #3 3.5):支付成功时累加。paymentMethod tag 暂固定 "wechat"
         // (本期单渠道,订单创建时无 paymentMethod 字段 — Sprint 3 接入真实支付再
@@ -543,7 +553,7 @@ public class OrderService {
                     + o.status().code());
         }
         Order next = o.markCompleted(Instant.now());
-        OrderResponse resp = OrderResponse.from(persistAndReturn(next));
+        OrderResponse resp = persistStatus(o, next);
         transactions.afterCommit(() -> meterRegistry.counter("orders.completed").increment());
         return resp;
     }
@@ -744,10 +754,8 @@ public class OrderService {
                 now, now, o.status().code(), null);
         Order next = o.markRefunding(now);
         RefundDocument savedRefund = refunds().save(RefundMapper.toDocument(refund));
-
-        // 同步:Order 转 REFUNDING + 挂上 refundId(4.20 admin-ui / 详情页依赖)
-        next = next.attachRefundId(savedRefund.getId());
-        orders.save(OrderMapper.toDocument(next));
+        updateRefundOrder(o, next.attachRefundId(savedRefund.getId()),
+                () -> refunds().deleteByIdAndStatus(savedRefund.getId(), "REQUESTED"));
 
         return RefundResponse.from(RefundMapper.toDomain(savedRefund));
     }
@@ -781,10 +789,7 @@ public class OrderService {
 
         Instant now = Instant.now();
         Refund approved = r.approve(now);
-        RefundDocument savedRefund = refunds().save(RefundMapper.toDocument(approved));
-
-        Order refunded = o.markRefunded(now);
-        orders.save(OrderMapper.toDocument(refunded));
+        reviewRefund(r, approved, o, o.markRefunded(now));
         // 发货前整单退款可以立即回补，已发出和部分退款需核实实物。
         if ("PAID".equals(r.originalOrderStatus()) && r.amount().compareTo(o.totalAmount()) == 0) {
             restoreStock(o.items());
@@ -800,7 +805,7 @@ public class OrderService {
                         "amountBucket", amountBucket)
                 .increment());
 
-        return RefundResponse.from(RefundMapper.toDomain(savedRefund));
+        return RefundResponse.from(approved);
     }
 
     /** 拒绝退款时保存审核意见，恢复申请前的履约状态。 */
@@ -826,11 +831,42 @@ public class OrderService {
         if (reason == null || reason.isBlank()) throw new DomainException("请填写拒绝原因");
         Refund rejected = r.reject(now, reason.strip());
         Order rolledBack = o.markRefundRejected(r.originalOrderStatus(), now);
-        RefundDocument savedRefund = refunds().save(RefundMapper.toDocument(rejected));
+        reviewRefund(r, rejected, o, rolledBack);
+        return RefundResponse.from(rejected);
+    }
 
-        orders.save(OrderMapper.toDocument(rolledBack));
+    private void reviewRefund(Refund request, Refund decision, Order order, Order next) {
+        // 先争取本次申请的唯一审核权。另一个同意或拒绝请求不能写订单、回补库存或计数。
+        if (refunds().updateStatusIfCurrent(request.id(), "REQUESTED", decision.status().code(),
+                decision.rejectReason(), decision.updatedAt()) != 1) {
+            throw new DomainException("退款状态已变更，请刷新后再试");
+        }
+        updateRefundOrder(order, next, () -> refunds().updateStatusIfCurrent(request.id(),
+                decision.status().code(), "REQUESTED", request.rejectReason(), request.updatedAt()));
+    }
 
-        return RefundResponse.from(RefundMapper.toDomain(savedRefund));
+    private void updateRefundOrder(Order previous, Order next, Runnable undoRefundWrite) {
+        try {
+            if (orders.updateRefundIfCurrent(previous.id(), previous.status().code(), previous.refundId(),
+                    next.status().code(), next.refundId(), next.updatedAt()) != 1) {
+                throw new DomainException("订单状态已变更，请刷新后再试");
+            }
+        } catch (RuntimeException failure) {
+            if (!transactions.enabled()) {
+                // 单机模式只撤销本次退款写入。写入结果不确定时先回读，避免撤销已生效的审核。
+                try {
+                    if (failure instanceof DomainException || orders.findById(previous.id())
+                            .filter(d -> previous.status().code().equals(d.getStatus())
+                                    && Objects.equals(previous.refundId(), d.getRefundId()))
+                            .isPresent()) {
+                        undoRefundWrite.run();
+                    }
+                } catch (RuntimeException compensationFailure) {
+                    failure.addSuppressed(compensationFailure);
+                }
+            }
+            throw failure;
+        }
     }
 
     private Refund loadRefund(String refundId) {
@@ -976,11 +1012,6 @@ public class OrderService {
                 .orElseThrow(() -> new NotFoundException("订单不存在:" + orderId));
     }
 
-    private Order persistAndReturn(Order o) {
-        OrderDocument saved = orders.save(OrderMapper.toDocument(o));
-        return OrderMapper.toDomain(saved);
-    }
-
     private void restoreStock(List<OrderItem> items) {
         for (OrderItem item : items) {
             if (products.restoreStock(item.productId(), item.quantity()) == 0) {
@@ -990,7 +1021,7 @@ public class OrderService {
         }
     }
 
-    private OrderResponse persistPaymentOrCancellation(Order previous, Order next) {
+    private OrderResponse persistStatus(Order previous, Order next) {
         if (orders.updateStatusIfCurrent(previous.id(), previous.status().code(), next.status().code(),
                 next.cancelReason(), next.updatedAt()) != 1) {
             throw new DomainException("订单状态已变更，请刷新后再试");

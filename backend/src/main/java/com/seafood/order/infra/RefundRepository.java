@@ -3,7 +3,10 @@ package com.seafood.order.infra;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.mongodb.repository.MongoRepository;
+import org.springframework.data.mongodb.repository.Query;
+import org.springframework.data.mongodb.repository.Update;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -20,6 +23,13 @@ public interface RefundRepository extends MongoRepository<RefundDocument, String
 
     /** 同一订单可能有多次被拒绝的历史申请。 */
     boolean existsByOrderIdAndStatus(String orderId, String status);
+
+    long deleteByIdAndStatus(String id, String status);
+
+    @Query("{ '_id': ?0, 'status': ?1 }")
+    @Update("{ '$set': { 'status': ?2, 'rejectReason': ?3, 'updatedAt': ?4 } }")
+    long updateStatusIfCurrent(String id, String expectedStatus, String status, String rejectReason, Instant updatedAt);
+
     Page<RefundDocument> findByOrderId(String orderId, Pageable pageable);
     Page<RefundDocument> findByOrderIdAndStatus(String orderId, String status, Pageable pageable);
 
