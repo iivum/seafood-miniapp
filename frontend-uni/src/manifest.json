@@ -1,0 +1,22 @@
+{
+  "name": "海鲜生鲜商城",
+  "appid": "__UNI__5EA0F00",
+  "versionName": "1.0.0",
+  "versionCode": "100",
+  "vueVersion": "3",
+  "mp-weixin": {
+    "appid": "wx382d7553c29e617c",
+    "setting": {
+      "es6": true,
+      "minified": true,
+      "postcss": true
+    },
+    "usingComponents": true,
+    "lazyCodeLoading": "requiredComponents",
+    "resizable": true,
+    "style": "v2"
+  },
+  "uniStatistics": {
+    "enable": false
+  }
+}
