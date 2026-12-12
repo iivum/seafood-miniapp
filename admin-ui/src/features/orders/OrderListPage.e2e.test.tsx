@@ -23,7 +23,7 @@ vi.mock('./api', () => ({
   },
 }));
 
-const mockOrdersApi = (await import('./api' as any)).ordersApi as unknown as {
+const mockOrdersApi = (await import('./api')).ordersApi as unknown as {
   list: ReturnType<typeof vi.fn>;
   batchShip: ReturnType<typeof vi.fn>;
   exportCsv: ReturnType<typeof vi.fn>;

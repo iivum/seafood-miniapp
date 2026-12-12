@@ -44,7 +44,10 @@ describe('OrderListPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     useAuthStore.setState({ username: 'admin', role: 'ADMIN', hydrated: true });
-    mockOrdersApi.list.mockResolvedValue(sampleOrders);
+    mockOrdersApi.list.mockImplementation(async ({ status }) => {
+      const content = sampleOrders.content.filter((o) => !status || o.status === status);
+      return { ...sampleOrders, content, totalElements: content.length };
+    });
   });
 
   it('renders orders from list endpoint', async () => {
@@ -82,6 +85,8 @@ describe('OrderListPage', () => {
     // 出现"批量发货"按钮
     const batchBtn = await screen.findByRole('button', { name: /批量发货/ });
     await user.click(batchBtn);
+    expect(mockOrdersApi.batchShip).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole('button', { name: '确认发货' }));
     await waitFor(() => {
       expect(mockOrdersApi.batchShip).toHaveBeenCalledWith({ orderIds: ['o1'] });
     });
@@ -108,6 +113,7 @@ describe('OrderListPage', () => {
     const o1Checkbox = screen.getByLabelText('选择订单 o1');
     await user.click(o1Checkbox);
     await user.click(await screen.findByRole('button', { name: /批量发货/ }));
+    await user.click(await screen.findByRole('button', { name: '确认发货' }));
     await waitFor(() => {
       expect(mockOrdersApi.batchShip).toHaveBeenCalled();
     });
@@ -120,7 +126,7 @@ describe('OrderListPage', () => {
     const user = userEvent.setup();
     const blob = new Blob(['订单号,用户ID\n'], { type: 'text/csv' });
     mockOrdersApi.exportCsv.mockResolvedValue(blob);
-    // mock URL.createObjectURL / a.click
+    const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     const createObjectURL = vi.fn(() => 'blob:mock');
     const revokeObjectURL = vi.fn();
     const originalCreate = URL.createObjectURL;
@@ -128,25 +134,29 @@ describe('OrderListPage', () => {
     URL.createObjectURL = createObjectURL;
     URL.revokeObjectURL = revokeObjectURL;
     try {
-      renderWithProviders(<OrderListPage />, { authenticated: true });
+      renderWithProviders(<OrderListPage />, {
+        authenticated: true, initialEntries: ['/admin/orders?orderId=o1&status=PAID'],
+      });
       await screen.findByText('o1');
       await user.click(screen.getByRole('button', { name: /导出 CSV/ }));
       await waitFor(() => {
-        expect(mockOrdersApi.exportCsv).toHaveBeenCalled();
+        expect(mockOrdersApi.exportCsv).toHaveBeenCalledWith({ orderId: 'o1', status: 'PAID' });
         expect(createObjectURL).toHaveBeenCalledWith(blob);
+        expect(download).toHaveBeenCalledOnce();
       });
     } finally {
+      download.mockRestore();
       URL.createObjectURL = originalCreate;
       URL.revokeObjectURL = originalRevoke;
     }
   });
 
-  it('OD ad-05: 状态 tab 精确为 5 个（全部/待付款/待发货/已发货/已完成）', async () => {
+  it('OD ad-05: 提供全部订单状态的筛选入口', async () => {
     renderWithProviders(<OrderListPage />, { authenticated: true });
     await screen.findByText('o1');
     const tabs = screen.getAllByRole('tab');
     const labels = tabs.map((t) => t.textContent?.trim());
-    expect(labels).toEqual(['全部', '待付款', '待发货', '已发货', '已完成']);
+    expect(labels).toEqual(['全部', '待付款', '待发货', '已发货', '已完成', '已取消', '退款中', '已退款']);
   });
 
   it('OD ad-05: 切到"待付款"tab 只显示 PENDING 订单', async () => {
@@ -193,6 +203,8 @@ describe('OrderListPage', () => {
     await user.click(screen.getByLabelText('选择订单 o1'));
     const batchBtn = await screen.findByRole('button', { name: /批量发货/ });
     await user.click(batchBtn);
+    expect(mockOrdersApi.batchShip).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole('button', { name: '确认发货' }));
     await waitFor(() => {
       const spinner = document.querySelector('.animate-spin');
       expect(spinner).toBeInTheDocument();

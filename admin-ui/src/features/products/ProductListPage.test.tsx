@@ -61,6 +61,22 @@ describe('ProductListPage', () => {
     expect(screen.getByText('共 1 款,在售 1,缺货 0')).toBeInTheDocument();
   });
 
+  it('从仪表盘进入缺货列表，分类切换和导出都保留状态', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<ProductListPage />, {
+      authenticated: true, initialEntries: ['/admin/products?status=OUT_OF_STOCK'],
+    });
+    await screen.findByText('鲜活大虾');
+    expect(screen.getByRole('tab', { name: '缺货' })).toHaveAttribute('aria-selected', 'true');
+    await user.click(screen.getByRole('tab', { name: '鱼类' }));
+    await waitFor(() => expect(mockProductsApi.list).toHaveBeenLastCalledWith(
+      expect.objectContaining({ category: '鱼类', status: 'OUT_OF_STOCK', page: 0 }),
+    ));
+    const url = new URL(screen.getByRole('link', { name: /导出/ }).getAttribute('href')!, 'https://example.org');
+    expect(url.searchParams.get('category')).toBe('鱼类');
+    expect(url.searchParams.get('status')).toBe('OUT_OF_STOCK');
+  });
+
   it('opens the create dialog and shows the form', async () => {
     const user = userEvent.setup();
     renderWithProviders(<ProductListPage />, { authenticated: true });

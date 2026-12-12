@@ -3,6 +3,7 @@ import type { PageResponse, RefundResponse, RefundStatusCode } from '@/types/api
 
 interface ListParams {
   status?: RefundStatusCode;
+  orderId?: string;
   page?: number;
   size?: number;
 }
@@ -17,6 +18,7 @@ export const refundsApi = {
    */
   list: async (params: ListParams = {}): Promise<PageResponse<RefundResponse>> => {
     const search = new URLSearchParams();
+    if (params.orderId) search.set('orderId', params.orderId);
     if (params.status !== undefined) search.set('status', params.status);
     if (params.page !== undefined) search.set('page', String(params.page));
     if (params.size !== undefined) search.set('size', String(params.size));
@@ -36,13 +38,12 @@ export const refundsApi = {
   },
 
   /**
-   * 4.8:拒绝退款 — POST /api/admin/refunds/{id}/reject?reason=...
+   * 4.8:拒绝退款 — POST /api/admin/refunds/{id}/reject
    */
   reject: async (id: string, reason: string): Promise<RefundResponse> => {
     const res = await api.post<RefundResponse>(
       `/admin/refunds/${encodeURIComponent(id)}/reject`,
-      undefined,
-      { params: { reason } }
+      { reason }
     );
     return res.data;
   },

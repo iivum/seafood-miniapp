@@ -18,8 +18,6 @@
 import { describe, it, expect } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-// @ts-ignore — chroma-js 无 @types
-import chroma from 'chroma-js';
 
 interface OdElement {
   selector: string;

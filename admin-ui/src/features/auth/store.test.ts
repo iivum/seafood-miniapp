@@ -1,113 +1,50 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { act } from '@testing-library/react';
-import { useAuthStore } from './store';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api';
+import { queryClient } from '@/lib/query-client';
+import { useAuthStore } from './store';
 
-vi.mock('@/lib/api', () => {
-  const mockApi = {
-    post: vi.fn(),
-    get: vi.fn(),
-  };
-  return {
-    api: mockApi,
-    readCookie: vi.fn(),
-    writeCookie: vi.fn(),
-  };
-});
+vi.mock('@/lib/api', () => ({
+  api: { get: vi.fn(), post: vi.fn() },
+  resetCsrf: vi.fn(),
+}));
 
-const mockedApi = api as unknown as { post: ReturnType<typeof vi.fn>; get: ReturnType<typeof vi.fn> };
-
-describe('auth store', () => {
+describe('管理员会话', () => {
+  const store = () => useAuthStore.getState();
   beforeEach(() => {
-    vi.clearAllMocks();
-    localStorage.clear();
-    document.cookie = 'admin_refresh_token=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
-    act(() => {
-      useAuthStore.setState({
-        accessToken: null,
-        username: null,
-        role: null,
-        hydrated: true,
-      });
-    });
+    vi.resetAllMocks();
+    store().clear();
   });
 
-  it('starts unauthenticated', () => {
-    expect(useAuthStore.getState().isAuthenticated()).toBe(false);
-    expect(useAuthStore.getState().hasRole('ADMIN')).toBe(false);
+  it('登录后从服务端读取用户，不在本地存放身份令牌', async () => {
+    vi.mocked(api.get).mockResolvedValue({ data: { username: 'manager', role: 'ADMIN' } });
+    const input = { username: 'admin', password: 'test-password' };
+    await store().login(input);
+    expect(api.post).toHaveBeenCalledWith('/admin/auth/cookie-login', input);
+    expect(api.get).toHaveBeenCalledWith('/admin/auth/session');
+    expect(store().isAuthenticated()).toBe(true);
+    expect(store().username).toBe('manager');
+    expect(localStorage.getItem('seafood-admin-auth')).toBeNull();
   });
 
-  it('setSession populates role and username', () => {
-    act(() => {
-      useAuthStore.getState().setSession(
-        {
-          accessToken: 'a',
-          refreshToken: 'r',
-          accessTokenExpiresAt: new Date(Date.now() + 600_000).toISOString(),
-          refreshTokenExpiresAt: new Date(Date.now() + 86_400_000).toISOString(),
-          role: 'ADMIN',
-        },
-        'admin',
-      );
-    });
-    expect(useAuthStore.getState().isAuthenticated()).toBe(true);
-    expect(useAuthStore.getState().hasRole('ADMIN')).toBe(true);
+  it('登录请求成功后仍须有有效会话', async () => {
+    vi.mocked(api.get).mockRejectedValue(new Error('cookie rejected'));
+    await expect(store().login({ username: 'admin', password: 'password' })).rejects.toThrow();
+    expect(store().isAuthenticated()).toBe(false);
   });
 
-  it('clear() resets the session', () => {
-    act(() => {
-      useAuthStore.getState().setSession(
-        {
-          accessToken: 'a',
-          refreshToken: 'r',
-          accessTokenExpiresAt: new Date(Date.now() + 600_000).toISOString(),
-          refreshTokenExpiresAt: new Date(Date.now() + 86_400_000).toISOString(),
-          role: 'ADMIN',
-        },
-        'admin',
-      );
-    });
-    act(() => {
-      useAuthStore.getState().clear();
-    });
-    expect(useAuthStore.getState().isAuthenticated()).toBe(false);
+  it('登出清除含订单地址的缓存和本地登录态', async () => {
+    useAuthStore.setState({ username: 'admin', role: 'ADMIN', hydrated: true });
+    queryClient.setQueryData(['order', 'id'], { address: 'test' });
+    await store().logout();
+    expect(api.post).toHaveBeenCalledWith('/admin/auth/logout');
+    expect(store().isAuthenticated()).toBe(false);
+    expect(queryClient.getQueryData(['order', 'id'])).toBeUndefined();
   });
 
-  it('login() calls POST /admin/auth/login and stores session', async () => {
-    mockedApi.post.mockResolvedValueOnce({
-      data: {
-        accessToken: 'at',
-        refreshToken: 'rt',
-        accessTokenExpiresAt: new Date(Date.now() + 600_000).toISOString(),
-        refreshTokenExpiresAt: new Date(Date.now() + 86_400_000).toISOString(),
-        role: 'ADMIN',
-      },
-    });
-    await act(async () => {
-      await useAuthStore.getState().login({ username: 'admin', password: 'admin123' });
-    });
-    expect(mockedApi.post).toHaveBeenCalledWith('/admin/auth/login', { username: 'admin', password: 'admin123' });
-    expect(useAuthStore.getState().username).toBe('admin');
-    expect(useAuthStore.getState().role).toBe('ADMIN');
-  });
-
-  it('logout() clears session and hits logout endpoint', async () => {
-    mockedApi.post.mockResolvedValueOnce({});
-    act(() => {
-      useAuthStore.getState().setSession(
-        {
-          accessToken: 'a',
-          refreshToken: 'r',
-          accessTokenExpiresAt: new Date(Date.now() + 600_000).toISOString(),
-          refreshTokenExpiresAt: new Date(Date.now() + 86_400_000).toISOString(),
-          role: 'ADMIN',
-        },
-        'admin',
-      );
-    });
-    await act(async () => {
-      await useAuthStore.getState().logout();
-    });
-    expect(useAuthStore.getState().isAuthenticated()).toBe(false);
+  it('登出请求断网时提示失败并保留重试能力', async () => {
+    useAuthStore.setState({ username: 'admin', role: 'ADMIN', hydrated: true });
+    vi.mocked(api.post).mockRejectedValue(new Error('offline'));
+    await expect(store().logout()).rejects.toThrow('offline');
+    expect(store().isAuthenticated()).toBe(true);
   });
 });

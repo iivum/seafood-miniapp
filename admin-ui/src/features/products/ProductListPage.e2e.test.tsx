@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen, waitFor, cleanup } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/test/test-utils';
 import ProductListPage from './ProductListPage';
@@ -58,10 +58,8 @@ describe('3.4 E2E: ad-03 筛选 → 批量上架 → 导出 → duplicate', () =
     });
     mockApi.duplicate.mockResolvedValue({
       id: 'p1-copy', name: '三文鱼 (副本)', description: '', price: '99', stock: 0,
-      category: '鱼类', imageUrl: '', status: 'ACTIVE', createdAt: '', updatedAt: '',
+      category: '鱼类', imageUrl: '', status: 'OUT_OF_STOCK', createdAt: '', updatedAt: '',
     });
-    // 拦截 window.open
-    window.open = vi.fn();
   });
 
   it('3.4.1:切分类 tab 鱼类 → list 传 {category:"鱼类"}', async () => {
@@ -94,13 +92,17 @@ describe('3.4 E2E: ad-03 筛选 → 批量上架 → 导出 → duplicate', () =
     });
   });
 
-  it('3.4.3:导出 CSV → window.open(/api/admin/products/export)', async () => {
-    const user = userEvent.setup();
+  it('3.4.3:导出 CSV 使用已登录的后台地址', async () => {
     renderWithProviders(<ProductListPage />, { authenticated: true });
-    await screen.findByText('三文鱼');
-
-    await user.click(screen.getByRole('button', { name: /导出 CSV/ }));
-    expect(window.open).toHaveBeenCalledWith('/api/admin/products/export', '_blank');
+    const link = await screen.findByRole('link', { name: /导出 CSV/ });
+    expect(link).toHaveAttribute('href', '/api/admin/products/export');
+    expect(link).toHaveAttribute('download');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('tab', { name: '鱼类' }));
+    await user.click(screen.getByRole('tab', { name: '在售' }));
+    const url = new URL((link as HTMLAnchorElement).href);
+    expect(url.searchParams.get('category')).toBe('鱼类');
+    expect(url.searchParams.get('status')).toBe('ACTIVE');
   });
 
   it('3.4.4:复制行 → duplicate(p1)', async () => {
@@ -112,6 +114,11 @@ describe('3.4 E2E: ad-03 筛选 → 批量上架 → 导出 → duplicate', () =
     await waitFor(() => {
       expect(mockApi.duplicate).toHaveBeenCalledWith('p1');
     });
+    expect(await screen.findByLabelText('商品名称')).toHaveValue('三文鱼 (副本)');
+    expect(screen.getByLabelText('默认库存')).toHaveValue(0);
+    expect(screen.getByLabelText('状态')).toHaveTextContent('缺货');
+    await user.type(screen.getByLabelText('默认库存'), '5');
+    expect(screen.getByLabelText('状态')).toHaveTextContent('在售');
   });
 
   it('3.4.5:3 状态 tab 切"在售" → list 传 {status:"ACTIVE"}', async () => {

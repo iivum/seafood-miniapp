@@ -1,63 +1,60 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import axios from 'axios';
-import { api } from './api';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { AxiosError, type InternalAxiosRequestConfig } from 'axios';
+import { api, resetCsrf } from './api';
+import { useAuthStore } from '@/features/auth/store';
 
-vi.mock('axios', () => {
-  const post = vi.fn();
-  const request = vi.fn();
-  const create = vi.fn(() => ({
-    interceptors: {
-      request: { use: vi.fn() },
-      response: { use: vi.fn() },
-    },
-    post,
-    request,
-  }));
-  return { default: { create, post, request }, post, request };
-});
+const originalAdapter = api.defaults.adapter;
 
-vi.mock('@/features/auth/store', () => ({
-  useAuthStore: {
-    getState: () => ({
-      accessToken: 'in-memory-access',
-      setSession: vi.fn(),
-      clear: vi.fn(),
-    }),
-  },
-}));
+function response(config: InternalAxiosRequestConfig, data: unknown, status = 200) {
+  return { config, status, statusText: String(status), headers: {}, data };
+}
 
-const mockedAxios = axios as unknown as {
-  post: ReturnType<typeof vi.fn>;
-  request: ReturnType<typeof vi.fn>;
-};
-
-describe('admin-ui/src/lib/api', () => {
+describe('后台请求鉴权', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    useAuthStore.setState({ username: 'admin', role: 'ADMIN', hydrated: true });
+    resetCsrf();
+  });
+  afterEach(() => { api.defaults.adapter = originalAdapter; });
+
+  it('登录和读取无需 CSRF，写操作共享校验值，不带可读的令牌', async () => {
+    const calls: InternalAxiosRequestConfig[] = [];
+    api.defaults.adapter = async (config) => {
+      calls.push(config);
+      return response(config, { csrfToken: 'csrf' });
+    };
+    await api.post('/admin/auth/cookie-login', {});
+    await api.get('/admin/orders');
+    await Promise.all([api.post('/admin/orders/a/ship'), api.post('/admin/orders/b/ship')]);
+    expect(calls.map(({ url }) => url)).toEqual([
+      '/admin/auth/cookie-login', '/admin/orders', '/admin/auth/csrf',
+      '/admin/orders/a/ship', '/admin/orders/b/ship',
+    ]);
+    expect(calls.map(({ headers }) => headers.get('X-CSRF-Token')))
+      .toEqual([undefined, undefined, undefined, 'csrf', 'csrf']);
+    expect(calls.every((c) => c.withCredentials && !c.headers.has('Authorization'))).toBe(true);
   });
 
-  it('does NOT persist the refresh token in a JS-readable cookie (security review #1)', () => {
-    // Sanity: the module no longer exports readCookie/writeCookie and
-    // the api instance does not set any document.cookie on login.
-    // (Type-level: `import { readCookie, writeCookie }` would fail to
-    // compile if these symbols were re-exported.)
-    expect((api as unknown as { readCookie?: unknown }).readCookie).toBeUndefined();
-    expect((api as unknown as { writeCookie?: unknown }).writeCookie).toBeUndefined();
+  it('明确拒绝的 CSRF 请求只重试一次', async () => {
+    const headers: unknown[] = [];
+    let csrfCalls = 0;
+    api.defaults.adapter = async (config) => {
+      if (config.method === 'get') return response(config, { csrfToken: String(++csrfCalls) });
+      headers.push(config.headers.get('X-CSRF-Token'));
+      throw new AxiosError('csrf', 'ERR', config, null, response(config, { code: 'CSRF_TOKEN_MISMATCH' }, 403));
+    };
+    await expect(api.post('/admin/orders/a/ship')).rejects.toThrow();
+    expect(headers).toEqual(['1', '2']);
   });
 
-  it('performRefresh sends no body — relies on HttpOnly cookie', async () => {
-    // The refresh interceptor calls axios.post('/api/admin/auth/refresh')
-    // with an empty body. The browser attaches the HttpOnly cookie.
-    mockedAxios.post.mockResolvedValueOnce({
-      data: { accessToken: 'new-access', refreshToken: 'new-refresh', role: 'ADMIN', refreshTokenExpiresAt: new Date(Date.now() + 86_400_000).toISOString() },
-    });
-    // Invoke performRefresh indirectly by triggering a 401.
-    // For the unit test, the post call shape is what matters.
-    await axios.post('/api/admin/auth/refresh', {}, { withCredentials: true });
-    expect(mockedAxios.post).toHaveBeenCalledWith(
-      '/api/admin/auth/refresh',
-      {},
-      expect.objectContaining({ withCredentials: true }),
-    );
+  it('身份过期时退出，禁止重放业务写操作', async () => {
+    const write = vi.fn();
+    api.defaults.adapter = async (config) => {
+      if (config.method === 'get') return response(config, { csrfToken: 'csrf' });
+      write();
+      throw new AxiosError('auth', 'ERR', config, null, response(config, { message: '会话过期' }, 401));
+    };
+    await expect(api.post('/admin/orders/a/ship')).rejects.toThrow('会话过期');
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(useAuthStore.getState().isAuthenticated()).toBe(false);
   });
 });

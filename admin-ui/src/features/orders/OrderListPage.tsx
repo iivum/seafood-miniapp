@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { ChevronRight, Download, Loader2, Package, Truck } from 'lucide-react';
 import { ordersApi } from './api';
 import { Button } from '@/components/ui/button';
@@ -11,96 +11,93 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { formatDateTime, formatPrice } from '@/lib/utils';
-import type { OrderStatusCode } from '@/types/api';
+import type { BatchShipFailedItem, OrderStatusCode } from '@/types/api';
 import { useToast } from '@/components/ui/toaster';
 
-const STATUS_VARIANT: Record<OrderStatusCode, 'warning' | 'info' | 'success' | 'secondary' | 'destructive' | 'outline'> = {
-  PENDING: 'warning',
-  PAID: 'info',
-  SHIPPED: 'success',
-  COMPLETED: 'secondary',
-  CANCELLED: 'destructive',
-  REFUNDING: 'outline',
-  REFUNDED: 'secondary',
-};
+import { STATUS_LABEL, STATUS_VARIANT } from './status';
+import { ShipmentDialog } from './ShipmentDialog';
+import { refreshOrders } from './cache';
+import { Input } from '@/components/ui/input';
 
-const STATUS_LABEL: Record<OrderStatusCode, string> = {
-  PENDING: '待支付',
-  PAID: '已支付',
-  SHIPPED: '已发货',
-  COMPLETED: '已完成',
-  CANCELLED: '已取消',
-  REFUNDING: '退款中',
-  REFUNDED: '已退款',
-};
-
-/** 4.16:状态 tabs。后端 list 不支持 status 过滤,前端在 client 端按当前 tab 过滤。 */
 type StatusTab = 'ALL' | OrderStatusCode;
 const STATUS_TABS: { value: StatusTab; label: string }[] = [
   { value: 'ALL', label: '全部' },
-  { value: 'PENDING', label: '待付款' },
-  { value: 'PAID', label: '待发货' },
-  { value: 'SHIPPED', label: '已发货' },
-  { value: 'COMPLETED', label: '已完成' },
+  ...Object.entries(STATUS_LABEL).map(([value, label]) => ({ value: value as OrderStatusCode, label })),
 ];
 
 export function OrderListPage() {
-  const [page, setPage] = useState(0);
-  const [statusTab, setStatusTab] = useState<StatusTab>('ALL');
+  const [params, setParams] = useSearchParams();
+  const location = useLocation();
+  const page = Math.max(0, Number.parseInt(params.get('page') ?? '', 10) || 0);
+  const statusTab = STATUS_TABS.find(({ value }) => value === params.get('status'))?.value ?? 'ALL';
+  const orderId = params.get('orderId')?.trim() ?? '';
+  const filters = { status: statusTab === 'ALL' ? undefined : statusTab, orderId: orderId || undefined };
+  const [search, setSearch] = useState(orderId);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const pageSize = 20;
+  const [confirming, setConfirming] = useState(false);
+  const [failures, setFailures] = useState<BatchShipFailedItem[]>([]);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const toast = useToast();
 
-  const { data, isLoading, isError } = useQuery({
-    queryKey: ['orders', page, pageSize],
-    queryFn: () => ordersApi.list({ page, size: pageSize }),
+  useEffect(() => {
+    setSearch(orderId);
+    setSelectedIds(new Set());
+    setConfirming(false);
+    setFailures([]);
+  }, [page, statusTab, orderId]);
+
+  function update(nextPage: number, status: StatusTab = statusTab, id = orderId) {
+    const next = new URLSearchParams();
+    if (nextPage > 0) next.set('page', String(nextPage));
+    if (status !== 'ALL') next.set('status', status);
+    if (id.trim()) next.set('orderId', id.trim());
+    setParams(next);
+  }
+
+  const { data, isLoading, isError, refetch } = useQuery({
+    queryKey: ['orders', page, statusTab, orderId],
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+    queryFn: () => ordersApi.list({
+      page, size: 20, ...filters,
+    }),
   });
 
-  // 客户端按 status tab 过滤。后端不分页+过滤,client 端过滤对 20 单/页足够。
-  const filteredContent = useMemo(() => {
-    if (!data?.content) return [];
-    if (statusTab === 'ALL') return data.content;
-    return data.content.filter((o) => o.status === statusTab);
-  }, [data?.content, statusTab]);
+  useEffect(() => {
+    if (data && page > 0 && page >= data.totalPages) {
+      const next = new URLSearchParams(params);
+      next.set('page', String(Math.max(0, data.totalPages - 1)));
+      setParams(next, { replace: true });
+    }
+  }, [data, page, params, setParams]);
 
-  // 当前页所有可选行(过滤后)
-  const selectableIds = useMemo(
-    () => filteredContent.filter((o) => o.status === 'PAID').map((o) => o.id), // 只允许勾 PAID(批量发货前置条件)
-    [filteredContent]
-  );
+  const filteredContent = data?.content ?? [];
+  const selectableIds = filteredContent.filter((o) => o.status === 'PAID').map((o) => o.id);
+  const selected = selectableIds.filter((id) => selectedIds.has(id));
   const allSelected = selectableIds.length > 0 && selectableIds.every((id) => selectedIds.has(id));
   const someSelected = selectableIds.some((id) => selectedIds.has(id)) && !allSelected;
 
-  // 切 tab / 翻页时清空选择(避免选中消失的订单)
-  function clearSelection() {
-    if (selectedIds.size > 0) setSelectedIds(new Set());
-  }
-
-  // 4.13:批量发货
   const batchShip = useMutation({
     mutationFn: (orderIds: string[]) => ordersApi.batchShip({ orderIds }),
     onSuccess: (res) => {
-      if (res.successCount > 0) {
-        toast.success(`已发货 ${res.successCount} 单`);
-      }
-      if (res.failedCount > 0) {
-        const first = res.failed[0]?.reason ?? '未知';
-        toast.warning(`${res.failedCount} 单失败:${first}${res.failed.length > 1 ? '...' : ''}`);
-      }
-      queryClient.invalidateQueries({ queryKey: ['orders'] });
-      clearSelection();
+      if (res.successCount > 0) toast.success(`已发货 ${res.successCount} 单`);
+      setFailures(res.failed ?? []);
+      setSelectedIds(new Set());
+      setConfirming(false);
+      return refreshOrders(queryClient);
     },
     onError: (err: unknown) => {
       const msg = err instanceof Error ? err.message : '批量发货失败';
       toast.error(msg);
+      setConfirming(false);
+      void refetch();
     },
   });
 
   // 4.15:导出 CSV(浏览器直接下载,Content-Disposition 由后端带)
   const exportCsv = useMutation({
-    mutationFn: () => ordersApi.exportCsv(),
+    mutationFn: () => ordersApi.exportCsv(filters),
     onSuccess: (blob) => {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -134,10 +131,10 @@ export function OrderListPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-end justify-between gap-4">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold">订单管理</h1>
-          <p className="text-sm text-muted">所有订单一览,点击行查看详情</p>
+          <p className="text-sm text-muted">点击订单查看收货信息和明细。按当前筛选条件导出最近 500 单。</p>
         </div>
         <div className="flex gap-2">
           <Button
@@ -156,16 +153,18 @@ export function OrderListPage() {
         </div>
       </div>
 
-      {/* 状态 tabs */}
-      <Tabs
-        value={statusTab}
-        onValueChange={(v: string) => {
-          setStatusTab(v as StatusTab);
-          setPage(0);
-          clearSelection();
-        }}
-      >
-        <TabsList>
+      <form className="flex flex-wrap gap-2" onSubmit={(event) => {
+        event.preventDefault();
+        update(0, statusTab, search);
+      }}>
+        <Input className="min-w-0 max-w-sm flex-1" value={search} aria-label="订单号"
+          onChange={(e) => setSearch(e.target.value)} placeholder="输入完整订单号" />
+        <Button type="submit">查询</Button>
+        {(orderId || statusTab !== 'ALL') && <Button type="button" variant="outline"
+          onClick={() => update(0, 'ALL', '')}>清空筛选</Button>}
+      </form>
+      <Tabs value={statusTab} onValueChange={(v) => update(0, v as StatusTab)}>
+        <TabsList className="h-auto max-w-full flex-wrap justify-start">
           {STATUS_TABS.map((t) => (
             <TabsTrigger key={t.value} value={t.value}>
               {t.label}
@@ -174,16 +173,28 @@ export function OrderListPage() {
         </TabsList>
       </Tabs>
 
+      {confirming && selected.length > 0 && <ShipmentDialog ids={selected} mode="batch"
+        busy={batchShip.isPending} onClose={() => setConfirming(false)}
+        onConfirm={() => batchShip.mutate(selected)} />}
+      {failures.length > 0 && (
+        <div role="alert" className="space-y-2 rounded-lg border border-error/40 p-4 text-sm">
+          <p className="font-semibold">{failures.length} 单未发货，请核对</p>
+          {failures.map((item) => <p key={item.orderId} className="break-all">
+            <Link className="underline" to={`/admin/orders/${encodeURIComponent(item.orderId)}`}>{item.orderId}</Link> · {item.reason}
+          </p>)}
+          <Button variant="outline" size="sm" onClick={() => setFailures([])}>知道了</Button>
+        </div>
+      )}
       <Card>
         <CardHeader>
-          <div className="flex items-center justify-between">
-            <CardTitle>订单列表</CardTitle>
-            {selectedIds.size > 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle>订单列表{data && <span className="ml-2 text-sm font-normal text-muted">共 {data.totalElements} 单</span>}</CardTitle>
+            {selected.length > 0 ? (
               <div className="flex items-center gap-2 text-sm">
-                <span className="text-muted">已选 {selectedIds.size} 单</span>
+                <span className="text-muted">已选 {selected.length} 单</span>
                 <Button
                   size="sm"
-                  onClick={() => batchShip.mutate([...selectedIds])}
+                  onClick={() => setConfirming(true)}
                   disabled={batchShip.isPending}
                 >
                   {batchShip.isPending ? (
@@ -205,12 +216,12 @@ export function OrderListPage() {
               ))}
             </div>
           ) : isError || !data ? (
-            <div className="p-6 text-center text-muted">加载失败</div>
+            <div className="p-6 text-center text-muted">加载失败 <Button variant="outline" onClick={() => void refetch()}>重试</Button></div>
           ) : (
-            <Table>
+            <Table className="admin-records selectable whitespace-nowrap">
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-10">
+                  <TableHead className="selection-column w-10">
                     <Checkbox
                       checked={allSelected}
                       ref={(el: HTMLInputElement | null) => {
@@ -220,6 +231,7 @@ export function OrderListPage() {
                       disabled={selectableIds.length === 0}
                       aria-label="全选本页已付款订单"
                     />
+                    <span className="xl:hidden">全选本页待发货订单</span>
                   </TableHead>
                   <TableHead>订单号</TableHead>
                   <TableHead>用户</TableHead>
@@ -249,9 +261,9 @@ export function OrderListPage() {
                       <TableRow
                         key={o.id}
                         className="cursor-pointer"
-                        onClick={() => navigate(`/admin/orders/${o.id}`)}
+                        onClick={() => navigate(`/admin/orders/${encodeURIComponent(o.id)}${location.search}`)}
                       >
-                        <TableCell onClick={(e) => e.stopPropagation()}>
+                        <TableCell className="max-xl:col-start-1 max-xl:row-start-1" onClick={(e) => e.stopPropagation()}>
                           <Checkbox
                             checked={checked}
                             onCheckedChange={() => toggleOne(o.id)}
@@ -259,17 +271,25 @@ export function OrderListPage() {
                             aria-label={`选择订单 ${o.id}`}
                           />
                         </TableCell>
-                        <TableCell className="font-mono text-sm">{o.id}</TableCell>
-                        <TableCell className="text-muted">{o.userId}</TableCell>
-                        <TableCell className="text-right">{formatPrice(o.totalAmount)}</TableCell>
-                        <TableCell className="text-right">
+                        <TableCell className="record-name font-mono text-sm max-xl:col-span-2 max-xl:col-start-2 max-xl:row-start-1">
+                          <Link className="hover:underline" onClick={(e) => e.stopPropagation()}
+                            to={`/admin/orders/${encodeURIComponent(o.id)}${location.search}`}>{o.id}</Link>
+                        </TableCell>
+                        <TableCell className="text-muted max-xl:hidden">{o.userId}</TableCell>
+                        <TableCell className="record-amount text-right max-xl:col-start-3 max-xl:row-start-2">{formatPrice(o.totalAmount)}</TableCell>
+                        <TableCell className="text-right max-xl:col-start-2 max-xl:row-start-2 max-xl:text-left">
+                          <span className="xl:hidden">{o.items[0]?.productName} · </span>
                           {o.items.reduce((sum, it) => sum + it.quantity, 0)}
+                          <span className="xl:hidden"> 件</span>
                         </TableCell>
-                        <TableCell>
+                        <TableCell className="max-xl:col-start-3 max-xl:row-start-3 max-xl:text-right">
                           <Badge variant={STATUS_VARIANT[o.status]}>{STATUS_LABEL[o.status]}</Badge>
+                          {o.status === 'PAID' && o.shipReminderAt && (
+                            <span className="text-xs text-warning max-xl:mt-1 max-xl:block xl:ml-2" title={formatDateTime(o.shipReminderAt)}>顾客已催发货</span>
+                          )}
                         </TableCell>
-                        <TableCell className="text-muted">{formatDateTime(o.createdAt)}</TableCell>
-                        <TableCell className="text-right">
+                        <TableCell className="record-meta text-muted max-xl:col-start-2 max-xl:row-start-3">{formatDateTime(o.createdAt)}</TableCell>
+                        <TableCell className="text-right max-xl:hidden">
                           <ChevronRight className="h-4 w-4 text-muted" />
                         </TableCell>
                       </TableRow>
@@ -283,7 +303,7 @@ export function OrderListPage() {
       </Card>
       {data && data.totalPages > 1 ? (
         <div className="flex items-center justify-end gap-2 text-sm text-muted">
-          <Button variant="outline" size="sm" disabled={page === 0} onClick={() => setPage((p) => Math.max(0, p - 1))}>
+          <Button variant="outline" size="sm" disabled={page === 0} onClick={() => update(page - 1)}>
             上一页
           </Button>
           <span>
@@ -293,7 +313,7 @@ export function OrderListPage() {
             variant="outline"
             size="sm"
             disabled={page + 1 >= data.totalPages}
-            onClick={() => setPage((p) => p + 1)}
+            onClick={() => update(page + 1)}
           >
             下一页
           </Button>

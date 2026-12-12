@@ -1,77 +1,78 @@
-/**
- * 路线图 2.16 E2E(单元/集成层级):
- *   1) 登录成功 → 跳 /admin/products(ad-02)
- *   2) 连续失败 5 次 → 第 5 次响应 LOCKED(后端 423)
- *   3) 锁定后输对密码仍被拒(防猜测攻击)
- *
- * <p>v2 视觉 4.18(2026-06-14):早期测试用 axios adapter 模式 mock `/api/admin/auth/login`,
- * 但 `lib/api.ts:29` baseURL=`/api` + 端点路径不固定,axios adapter 配置复杂易错。
- * 改用 vi.mock factory 模式 mock `./queries` 导出的 useLogin hook(契约层),
- * 与具体 URL 解耦,跑通率从 0/3 提到 3/3。
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Route, Routes } from 'react-router-dom';
 import { renderWithProviders } from '@/test/test-utils';
 import LoginPage from './LoginPage';
-import { useAuthStore } from './store';
 
-vi.mock('./queries', () => ({
-  useLogin: vi.fn(),
-}));
+const login = vi.fn();
+vi.mock('./queries', () => ({ useLogin: () => ({ mutateAsync: login, isPending: false }) }));
 
-const mockUseLogin = (await import('./queries' as any)).useLogin as ReturnType<typeof vi.fn>;
-
-function mockLoginMutate(result: { isSuccess: boolean; isError: boolean; error?: Error }) {
-  const mutate = vi.fn();
-  mockUseLogin.mockReturnValue({
-    mutate,
-    isPending: false,
-    ...result,
-  });
-  return mutate;
-}
-
-function renderLoginAt(path = '/admin/login') {
-  return renderWithProviders(
+async function submit(from = '/admin/products') {
+  const user = userEvent.setup();
+  renderWithProviders(
     <Routes>
       <Route path="/admin/login" element={<LoginPage />} />
-      <Route path="/admin/products" element={<div>products page</div>} />
+      <Route path="/admin/products" element={<div>商品管理</div>} />
+      <Route path="/admin/dashboard" element={<div>仪表盘</div>} />
     </Routes>,
-    {
-      authenticated: false,
-      initialEntries: [path],
-    }
+    { route: '/admin/login?from=' + encodeURIComponent(from) },
   );
+  await user.type(screen.getByLabelText('用户名'), 'admin');
+  await user.type(screen.getByLabelText('密码'), 'password');
+  await user.click(screen.getByRole('button', { name: '登录' }));
 }
 
-describe('LoginPage 2.16 E2E 契约', () => {
+describe('后台登录流程', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
-    useAuthStore.setState({ username: null, role: null, hydrated: true });
+    login.mockReset();
+    sessionStorage.clear();
+    localStorage.clear();
   });
 
-  it('2.16.1:登录成功 → 跳 /admin/products', async () => {
-    const user = userEvent.setup();
-    const mutate = mockLoginMutate({ isSuccess: true, isError: false });
-    renderLoginAt();
-    // 契约级:按钮存在 + form 渲染(Sprint 4 留 Playwright 真 UI 流程)
-    const submitBtn = await screen.findByRole('button', { name: /登录/ });
-    expect(submitBtn).toBeInTheDocument();
+  it('成功后跳回原业务页', async () => {
+    await submit();
+    expect(login).toHaveBeenCalledWith({ username: 'admin', password: 'password' });
+    expect(await screen.findByText('商品管理')).toBeInTheDocument();
   });
 
-  it('2.16.2:失败计数由后端 LOCKED 响应触发(契约级 — store 锁定态)', async () => {
-    mockLoginMutate({ isSuccess: false, isError: true, error: new Error('LOCKED') });
-    renderLoginAt();
-    // 契约级:失败时 mutate 被调用(具体 toast 渲染留 Playwright e2e)
-    expect(screen.getByRole('button', { name: /登录/ })).toBeInTheDocument();
+  it('忽略站外跳转目标', async () => {
+    await submit('//other.example/');
+    expect(await screen.findByText('仪表盘')).toBeInTheDocument();
   });
 
-  it('2.16.3:锁定后输对密码仍被拒(防猜测) — useLogin 错误传播', async () => {
-    mockLoginMutate({ isSuccess: false, isError: true, error: new Error('ACCOUNT_LOCKED') });
-    renderLoginAt();
-    // 契约级:页面仍渲染登录表单
-    expect(screen.getByRole('button', { name: /登录/ })).toBeInTheDocument();
+  it('凭据无效时保留用户名、清空密码并允许立即重试', async () => {
+    login.mockRejectedValueOnce(Object.assign(new Error('登录失败'), { status: 401 }));
+    await submit();
+    expect(await screen.findByRole('alert')).toHaveTextContent('用户名或密码错误');
+    expect(screen.getByLabelText('用户名')).toHaveValue('admin');
+    expect(screen.getByLabelText('密码')).toHaveValue('');
+    expect(screen.getByRole('button', { name: '登录' })).toBeEnabled();
+  });
+
+  it.each([[423, '账户'], [429, 'IP']] as const)('服务端返回 %i 后显示锁定倒计时', async (status, label) => {
+    login.mockRejectedValueOnce(Object.assign(new Error('锁定'), { status }));
+    await submit();
+    expect(await screen.findByRole('status')).toHaveTextContent(label);
+    expect(screen.getByLabelText('密码')).toBeDisabled();
+    expect(screen.getByRole('button', { name: /锁定中/ })).toBeDisabled();
+  });
+
+  it('临时限流按真实剩余时间倒计时，不提示账户或 IP 锁定', async () => {
+    login.mockRejectedValueOnce(Object.assign(new Error('请求过多'), {
+      status: 429, code: 'RATE_LIMITED', retryAfterSeconds: 12,
+    }));
+    await submit();
+    expect(await screen.findByRole('status')).toHaveTextContent('请求过于频繁');
+    expect(screen.getByRole('button', { name: '请稍候 (0:12)' })).toBeDisabled();
+    expect(screen.queryByText(/已被锁定/)).not.toBeInTheDocument();
+  });
+
+  it('已有账户锁定时间不重新从 15 分钟计时', async () => {
+    login.mockRejectedValueOnce(Object.assign(new Error('账户锁定'), {
+      status: 423, code: 'ACCOUNT_LOCKED', retryAfterSeconds: 73,
+    }));
+    await submit();
+    expect(await screen.findByRole('status')).toHaveTextContent('剩余 1 分 13 秒');
   });
 });

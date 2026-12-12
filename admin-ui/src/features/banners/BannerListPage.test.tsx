@@ -56,8 +56,8 @@ describe('BannerListPage', () => {
     const user = userEvent.setup();
     renderWithProviders(<BannerListPage />, { authenticated: true });
     await waitFor(() => screen.getByText('波龙季 返场'));
-    await user.click(screen.getByRole('button', { name: /新建 Banner/ }));
-    expect(screen.getByText('新建 Banner', { selector: 'h2, h3, [role=heading]' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /新建轮播图/ }));
+    expect(screen.getByText('新建轮播图', { selector: 'h2, h3, [role=heading]' })).toBeInTheDocument();
     expect(screen.getByLabelText('标题')).toBeInTheDocument();
   });
 
@@ -66,7 +66,7 @@ describe('BannerListPage', () => {
     const user = userEvent.setup();
     renderWithProviders(<BannerListPage />, { authenticated: true });
     await waitFor(() => screen.getByText('波龙季 返场'));
-    await user.click(screen.getByRole('button', { name: /新建 Banner/ }));
+    await user.click(screen.getByRole('button', { name: /新建轮播图/ }));
     await user.type(screen.getByLabelText('Emoji'), '🦀');
     await user.type(screen.getByLabelText('标题'), '大闸蟹 旺季');
     await user.type(screen.getByLabelText('副标题'), '公 4 两 · 整 8 只装');
@@ -88,6 +88,8 @@ describe('BannerListPage', () => {
     renderWithProviders(<BannerListPage />, { authenticated: true });
     await waitFor(() => screen.getByText('波龙季 返场'));
     await user.click(screen.getByRole('button', { name: '删除' }));
+    expect(mockApi.delete).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
     await waitFor(() => {
       expect(mockApi.delete).toHaveBeenCalledWith('b-1');
     });

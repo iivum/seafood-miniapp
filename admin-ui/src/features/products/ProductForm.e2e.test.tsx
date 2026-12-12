@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { screen, waitFor, cleanup, fireEvent } from '@testing-library/react';
+import { api } from '@/lib/api';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { screen, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/test/test-utils';
 import ProductForm from './ProductForm';
@@ -16,31 +17,7 @@ import ProductForm from './ProductForm';
  *   <li>SKU zod 校验 — 价格 0 / 库存负数拒</li>
  * </ol>
  */
-const lsMock = (() => {
-  let store: Record<string, string> = {};
-  return {
-    getItem: (k: string) => store[k] ?? null,
-    setItem: (k: string, v: string) => { store[k] = v; },
-    removeItem: (k: string) => { delete store[k]; },
-    clear: () => { store = {}; },
-  };
-})();
-Object.defineProperty(globalThis, 'localStorage', { value: lsMock, writable: true });
-
-// fetch mock(3.10 上传路径)
-let fetchMock: ((url: string, init?: RequestInit) => Promise<Response>) | null = null;
-const origFetch = globalThis.fetch;
-beforeEach(() => {
-  fetchMock = null;
-  globalThis.fetch = (async (url: string, init?: RequestInit) => {
-    if (fetchMock) return fetchMock(url, init);
-    return new Response('{"message":"no mock"}', { status: 500 });
-  }) as typeof fetch;
-});
-afterEach(() => {
-  globalThis.fetch = origFetch;
-  cleanup();
-});
+vi.mock('@/lib/api', () => ({ api: { post: vi.fn() } }));
 
 function makeFile(name: string, type = 'image/jpeg'): File {
   return new File(['x'], name, { type });
@@ -49,7 +26,7 @@ function makeFile(name: string, type = 'image/jpeg'): File {
 describe('3.12 E2E: ad-04 新建商品 + 上传 3 图 + 加 2 个 SKU + 发布', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    lsMock.clear();
+    vi.mocked(api.post).mockReset();
   });
 
   it('3.12.1:3.9 必填校验 — 名称 / 分类空时报错,价格 <= 0 报错', async () => {
@@ -67,21 +44,14 @@ describe('3.12 E2E: ad-04 新建商品 + 上传 3 图 + 加 2 个 SKU + 发布',
   });
 
   it('3.12.2:3.10 多图上传 — file input change → POST /api/admin/uploads → 3 张图 + 主图标记', async () => {
-    fetchMock = async (url) => {
-      if (url === '/api/admin/uploads') {
-        return new Response(JSON.stringify({
+    vi.mocked(api.post).mockResolvedValue({ data: {
           files: [
             { url: '/api/static/uploads/2026/06/a1.jpg', size: 1000, mime: 'image/jpeg' },
             { url: '/api/static/uploads/2026/06/a2.jpg', size: 2000, mime: 'image/jpeg' },
             { url: '/api/static/uploads/2026/06/a3.jpg', size: 3000, mime: 'image/jpeg' },
           ],
-        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-      }
-      return new Response('not mocked', { status: 404 });
-    };
-
+    } });
     const onSubmit = vi.fn().mockResolvedValue(undefined);
-    const user = userEvent.setup();
     renderWithProviders(
       <ProductForm
         submitLabel="保存"
@@ -131,22 +101,17 @@ describe('3.12 E2E: ad-04 新建商品 + 上传 3 图 + 加 2 个 SKU + 发布',
     expect(document.querySelector('#sku-name-0')).toBeTruthy();
     expect(document.querySelector('#sku-name-1')).toBeTruthy();
     // 2 个 × 删除按钮
-    const removeBtns = screen.getAllByRole('button', { name: '×' });
+    const removeBtns = screen.getAllByRole('button', { name: '移除规格' });
     expect(removeBtns.length).toBeGreaterThanOrEqual(2);
   });
 
   it('3.12.4:完整发布 — 上传 2 张 + 提交,onSubmit 含 images + 主图回写 imageUrl', async () => {
-    fetchMock = async (url) => {
-      if (url === '/api/admin/uploads') {
-        return new Response(JSON.stringify({
+    vi.mocked(api.post).mockResolvedValue({ data: {
           files: [
             { url: '/api/static/uploads/2026/06/main.jpg', size: 1000, mime: 'image/jpeg' },
             { url: '/api/static/uploads/2026/06/other.jpg', size: 1000, mime: 'image/jpeg' },
           ],
-        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-      }
-      return new Response('not mocked', { status: 404 });
-    };
+    } });
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     const user = userEvent.setup();
     renderWithProviders(
@@ -173,18 +138,30 @@ describe('3.12 E2E: ad-04 新建商品 + 上传 3 图 + 加 2 个 SKU + 发布',
     await waitFor(() => {
       expect(onSubmit).toHaveBeenCalledTimes(1);
     });
-    const submitted = onSubmit.mock.calls[0][0] as {
+    expect(api.post).toHaveBeenCalledWith('/admin/uploads', expect.any(FormData));
+    const submitted = onSubmit.mock.calls[0]?.[0] as {
       images: Array<{ url: string; isPrimary: boolean }>;
       imageUrl: string;
     };
     expect(submitted.images).toHaveLength(2);
-    expect(submitted.images[0].isPrimary).toBe(true);
+    expect(submitted.images[0]?.isPrimary).toBe(true);
     expect(submitted.imageUrl).toBe('/api/static/uploads/2026/06/main.jpg');
   });
 
-  it('3.12.5:SKU zod 校验契约 — price 0 应拒(由 ProductForm.test.tsx 单测覆盖)', () => {
-    // jsdom + useFieldArray + zod 的细粒度测试在 ProductForm.test.tsx 单测覆盖,
-    // E2E 这层只验"添加 2 个 SKU 后不报错 UI 正常"即可
-    expect(true).toBe(true);
+  it('第一项 SKU 跟随商品库存，其他规格价格必须为正', async () => {
+    const onSubmit = vi.fn();
+    const user = userEvent.setup();
+    renderWithProviders(<ProductForm onSubmit={onSubmit} onCancel={vi.fn()} submitting={false}
+      defaultValues={{ name: '鱼', price: 20, stock: 5, category: '鱼类' }} />);
+    await user.click(screen.getByText('+ 添加 SKU'));
+    await user.type(screen.getByPlaceholderText('如 200g 装'), '小份');
+    const stock = screen.getByLabelText('默认库存');
+    await user.clear(stock);
+    await user.type(stock, '9');
+    expect(screen.getByLabelText('库存')).toHaveValue(9);
+    await user.click(screen.getByText('+ 添加 SKU'));
+    await user.click(screen.getByRole('button', { name: '创建' }));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(await screen.findByText('SKU 名称必填')).toBeInTheDocument();
   });
 });

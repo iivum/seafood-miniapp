@@ -10,20 +10,7 @@ const NODE_LABEL: Record<'shipped' | 'inTransit' | 'delivered', string> = {
   delivered: '已签收',
 };
 
-/**
- * 路线图 4.4 — ad-06 订单详情时间线(admin 端)。
- *
- * <p>算法复用 mp 端 4.3 的 {@link computeTimelineStages} / {@link shouldShowTimeline}
- * (本文件目录 ./timeline.tsx)— 单仓单 seller 阶段不要维护两份算法。
- *
- * <p>相对 mp 端的增强:
- * <ul>
- *   <li>展示完整 events 列表(含 location / description)而非只 4 节点;</li>
- *   <li>admin 视角:每节点旁显示事件描述(配送员 / 仓库 / 备注);</li>
- *   <li>支持「录入物流」占位按钮(本期不接 — 4.18 详情页布局基础先打,后续 4.13/4.20
- *       录物流单号走 AdminOrderController 端点)</li>
- * </ul>
- */
+/** 仅展示已记录的物流事件。发货和补录单号由订单详情页统一处理。 */
 export function OrderTrackingTimeline({ order }: { order: OrderResponse }) {
   if (!shouldShowTimeline(order)) return null;
 
@@ -33,7 +20,7 @@ export function OrderTrackingTimeline({ order }: { order: OrderResponse }) {
   return (
     <Card>
       <CardHeader>
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2 break-all">
           <CardTitle className="flex items-center gap-2">
             <Truck className="h-4 w-4" />
             物流时间线
@@ -42,7 +29,7 @@ export function OrderTrackingTimeline({ order }: { order: OrderResponse }) {
             <span className="text-sm text-muted">
               {order.tracking.carrier} · 单号 {order.tracking.trackingNumber}
             </span>
-          ) : null}
+          ) : <span className="text-sm text-muted">未录入物流单号</span>}
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -60,7 +47,7 @@ export function OrderTrackingTimeline({ order }: { order: OrderResponse }) {
                 )}
                 <div className="flex-1">
                   <div className="text-sm font-medium">
-                    {NODE_LABEL[k]}
+                    {k === 'inTransit' && !stage.done && stages.delivered.done ? '未记录运输轨迹' : NODE_LABEL[k]}
                     {stage.at ? (
                       <span className="ml-2 text-xs text-muted">
                         {formatDateTime(stage.at)}
@@ -77,7 +64,7 @@ export function OrderTrackingTimeline({ order }: { order: OrderResponse }) {
         </ol>
 
         {events.length > 0 ? (
-          <details className="rounded-md border border-border bg-soft px-3 py-2 text-sm">
+          <details className="rounded-md border border-border bg-bg px-3 py-2 text-sm">
             <summary className="cursor-pointer text-muted">
               完整轨迹({events.length} 条)
             </summary>

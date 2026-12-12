@@ -17,14 +17,25 @@ export const PRODUCT_STATUSES = ['ACTIVE', 'OUT_OF_STOCK', 'DISCONTINUED'] as co
 export const PRODUCT_CATEGORIES = ['鱼类', '虾蟹', '贝类', '软体', '海藻'] as const;
 export type ProductCategory = (typeof PRODUCT_CATEGORIES)[number];
 
+export interface ProductSku {
+  id?: string;
+  name: string;
+  specs: Record<string, string>;
+  price: number | string;
+  stock: number;
+  sortOrder: number;
+}
+
 export interface ProductResponse {
   id: string;
   name: string;
   description: string;
-  price: string; // BigDecimal serialized as string
+  price: number | string;
   stock: number;
   category: string;
   imageUrl: string;
+  imageUrls?: string[];
+  skus?: ProductSku[];
   status: ProductStatus;
   createdAt: string;
   updatedAt: string;
@@ -37,6 +48,10 @@ export interface ProductRequest {
   stock: number;
   category: string;
   imageUrl: string;
+  imageUrls: string[];
+  skus: ProductSku[];
+  status: ProductStatus;
+  expectedUpdatedAt?: string;
 }
 
 export interface ProductStatsResponse {
@@ -94,7 +109,7 @@ export type OrderStatusCode =
 export interface OrderItem {
   productId: string;
   productName: string;
-  unitPrice: string;
+  unitPrice: string | number;
   quantity: number;
 }
 
@@ -102,7 +117,24 @@ export interface OrderResponse {
   id: string;
   userId: string;
   items: OrderItem[];
-  totalAmount: string;
+  totalAmount: string | number;
+  subtotal?: string | number | null;
+  shippingFee?: string | number | null;
+  discount?: string | number | null;
+  shippingMethod?: string | null;
+  remark?: string | null;
+  refundId?: string | null;
+  shipReminderAt?: string | null;
+  latestRefund?: RefundResponse | null;
+  shippingAddress?: {
+    id: string;
+    name: string;
+    phone: string;
+    province: string;
+    city: string;
+    district: string;
+    detail: string;
+  } | null;
   status: OrderStatusCode;
   cancelReason: string | null;
   createdAt: string;
@@ -116,6 +148,11 @@ export interface OrderResponse {
 }
 
 // ===== 路线图 4.13 / 4.15:批量发货 + CSV 导出 =====
+
+export interface Shipment {
+  carrier: string;
+  trackingNumber: string;
+}
 
 export interface BatchShipRequest {
   orderIds: string[];
@@ -144,32 +181,26 @@ export interface RefundResponse {
   id: string;
   orderId: string;
   userId: string;
-  amount: string;
+  amount: string | number;
+  rejectReason?: string | null;
+  originalOrderStatus?: OrderStatusCode | null;
   reason: string;
   status: RefundStatusCode;
   createdAt: string;
   updatedAt: string;
 }
 
-export interface PageResponse<T> {
-  content: T[];
-  totalElements: number;
-  totalPages: number;
-  number: number;
-  size: number;
-}
-
 export interface OrderDetailItem {
   productId: string;
   productName: string;
-  unitPrice: string;
+  unitPrice: string | number;
   quantity: number;
   product: ProductResponse | null;
 }
 
 export interface OrderDetailResponse {
   order: OrderResponse;
-  customer: UserResponse;
+  customer: UserResponse | null;
   items: OrderDetailItem[];
 }
 
@@ -179,6 +210,7 @@ export interface OrderStatsResponse {
   month: number;
   gmvToday: number;
   avgOrderToday: number;
+  awaitingShipment: number;
 }
 
 export interface TopProductResponse {
@@ -230,6 +262,7 @@ export interface TokenResponse {
 }
 
 export interface ApiError {
+  retryAfterSeconds?: number;
   code: string;
   message: string;
   fieldErrors?: Record<string, string>;

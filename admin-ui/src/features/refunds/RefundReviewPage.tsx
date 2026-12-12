@@ -1,4 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { refreshOrders } from '../orders/cache';
+import { STATUS_LABEL as ORDER_STATUS } from '../orders/status';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, X } from 'lucide-react';
 import { refundsApi } from './api';
@@ -32,66 +36,70 @@ const TABS: { value: TabValue; label: string }[] = [
 ];
 
 export function RefundReviewPage() {
-  const [tab, setTab] = useState<TabValue>('REQUESTED');
-  const [rejectingId, setRejectingId] = useState<string | null>(null);
+  const [params, setParams] = useSearchParams();
+  const tab = TABS.find(({ value }) => value === params.get('status'))?.value ?? 'REQUESTED';
+  const orderId = params.get('orderId')?.trim() || undefined;
+  const page = Math.max(0, Number.parseInt(params.get('page') ?? '', 10) || 0);
+  const [review, setReview] = useState<{ refund: RefundResponse; approve: boolean } | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const queryClient = useQueryClient();
   const toast = useToast();
-
-  const { data, isLoading, isError } = useQuery({
-    queryKey: ['refunds', tab],
-    queryFn: () => refundsApi.list({ status: tab, page: 0, size: 20 }),
+  const { data, isLoading, isError, refetch } = useQuery({
+    queryKey: ['refunds', tab, orderId, page],
+    queryFn: () => refundsApi.list({ status: tab, page, size: 20, orderId }),
+    staleTime: 0,
+    refetchOnWindowFocus: true,
   });
 
-  const approveMutation = useMutation({
-    mutationFn: (id: string) => refundsApi.approve(id),
-    onSuccess: () => {
-      toast.success('已同意退款');
-      void queryClient.invalidateQueries({ queryKey: ['refunds'] });
-    },
-    onError: (err: Error) => toast.error(err.message ?? '同意失败'),
-  });
-
-  const rejectMutation = useMutation({
-    mutationFn: ({ id, reason }: { id: string; reason: string }) =>
-      refundsApi.reject(id, reason),
-    onSuccess: () => {
-      toast.success('已拒绝退款');
-      setRejectingId(null);
-      setRejectReason('');
-      void queryClient.invalidateQueries({ queryKey: ['refunds'] });
-    },
-    onError: (err: Error) => toast.error(err.message ?? '拒绝失败'),
-  });
-
-  function startReject(id: string) {
-    setRejectingId(id);
-    setRejectReason('');
+  function update(status: string, index: number, reset = false) {
+    const next = new URLSearchParams({ status });
+    if (orderId && !reset) next.set('orderId', orderId);
+    if (index > 0) next.set('page', String(index));
+    setParams(next);
   }
 
-  function confirmReject() {
-    if (!rejectingId) return;
-    if (rejectReason.trim().length === 0) {
-      toast.error('请填写拒绝原因');
-      return;
+  useEffect(() => {
+    if (data && page > 0 && page >= data.totalPages) {
+      const next = new URLSearchParams(params);
+      next.set('page', String(Math.max(0, data.totalPages - 1)));
+      setParams(next, { replace: true });
     }
-    if (rejectReason.length > 200) {
-      toast.error('拒绝原因不超过 200 字符');
-      return;
-    }
-    rejectMutation.mutate({ id: rejectingId, reason: rejectReason.trim() });
+  }, [data, page, params, setParams]);
+
+  const mutation = useMutation({
+    mutationFn: ({ id, approve, reason }: { id: string; approve: boolean; reason: string }) =>
+      approve ? refundsApi.approve(id) : refundsApi.reject(id, reason),
+    onSuccess: (_, { approve }) => {
+      toast.success(approve ? '已同意退款' : '已拒绝退款');
+      setReview(null);
+      setRejectReason('');
+      return refreshOrders(queryClient);
+    },
+    onError: (err: Error) => {
+      toast.error(err.message || '操作失败，请核对最新状态');
+      void refetch();
+    },
+  });
+
+  function reviewRefund(refund: RefundResponse, approve: boolean) {
+    setRejectReason('');
+    setReview({ refund, approve });
   }
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold">退款审核</h1>
-        <p className="text-sm text-muted">处理用户退款申请 — 同意或拒绝,拒绝需填原因</p>
+        <p className="text-sm text-muted">审核顾客申请，拒绝时请说明原因。模拟退款不会产生真实资金变动。</p>
       </div>
 
+      {orderId && <div className="flex flex-wrap items-center gap-2 break-all text-sm">
+        订单号 {orderId}
+        <Button size="sm" variant="outline" onClick={() => update(tab, 0, true)}>清空订单筛选</Button>
+      </div>}
       <Tabs
         value={tab}
-        onValueChange={(v: string) => setTab(v as TabValue)}
+        onValueChange={(v) => update(v, 0)}
       >
         <TabsList>
           {TABS.map((t) => (
@@ -114,11 +122,11 @@ export function RefundReviewPage() {
               ))}
             </div>
           ) : isError || !data ? (
-            <div className="p-6 text-center text-muted">加载失败</div>
+            <div className="p-6 text-center text-muted">加载失败 <Button variant="outline" onClick={() => void refetch()}>重试</Button></div>
           ) : data.content.length === 0 ? (
             <div className="p-6 text-center text-muted">暂无{STATUS_LABEL[tab]}的退款单</div>
           ) : (
-            <Table>
+            <Table className="admin-records whitespace-nowrap">
               <TableHeader>
                 <TableRow>
                   <TableHead>退款单号</TableHead>
@@ -135,10 +143,10 @@ export function RefundReviewPage() {
                   <RefundRow
                     key={r.id}
                     refund={r}
-                    onApprove={() => approveMutation.mutate(r.id)}
-                    onReject={() => startReject(r.id)}
-                    approving={approveMutation.isPending && approveMutation.variables === r.id}
-                    rejecting={rejectMutation.isPending && rejectingId === r.id}
+                    onApprove={() => reviewRefund(r, true)}
+                    onReject={() => reviewRefund(r, false)}
+                    approving={mutation.isPending && mutation.variables.approve}
+                    rejecting={mutation.isPending && !mutation.variables.approve}
                   />
                 ))}
               </TableBody>
@@ -147,53 +155,46 @@ export function RefundReviewPage() {
         </CardContent>
       </Card>
 
-      {rejectingId ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !rejectMutation.isPending) {
-              setRejectingId(null);
-            }
-          }}
-        >
-          <Card className="w-full max-w-md">
-            <CardHeader>
-              <CardTitle>拒绝退款</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div>
-                <label className="text-sm text-muted">拒绝原因(必填,≤ 200 字符)</label>
-                <textarea
-                  className="mt-1 w-full min-h-24 rounded-md border border-border bg-surface p-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent"
-                  value={rejectReason}
-                  onChange={(e) => setRejectReason(e.target.value)}
-                  maxLength={200}
-                  placeholder="例如:已签收 7 天,超售后期"
-                />
-                <div className="mt-1 text-right text-xs text-muted">
-                  {rejectReason.length} / 200
-                </div>
-              </div>
-              <div className="flex justify-end gap-2">
-                <Button
-                  variant="outline"
-                  onClick={() => setRejectingId(null)}
-                  disabled={rejectMutation.isPending}
-                >
-                  取消
-                </Button>
-                <Button
-                  variant="destructive"
-                  onClick={confirmReject}
-                  disabled={rejectMutation.isPending}
-                >
-                  {rejectMutation.isPending ? '提交中...' : '确认拒绝'}
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
+      {data && data.totalPages > 1 && (
+        <div className="flex items-center justify-end gap-2 text-sm">
+          <Button size="sm" variant="outline" disabled={page === 0} onClick={() => update(tab, page - 1)}>上一页</Button>
+          第 {page + 1} / {data.totalPages} 页
+          <Button size="sm" variant="outline" disabled={page + 1 >= data.totalPages} onClick={() => update(tab, page + 1)}>下一页</Button>
         </div>
-      ) : null}
+      )}
+      {review && (
+        <Dialog open onOpenChange={(open) => { if (!open && !mutation.isPending) setReview(null); }}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{review.approve ? '确认同意退款' : '拒绝退款'}</DialogTitle>
+              <DialogDescription className="break-all">
+                订单 {review.refund.orderId} · {formatPrice(review.refund.amount)}
+                {review.refund.originalOrderStatus && ' · 申请前' + ORDER_STATUS[review.refund.originalOrderStatus]}
+              </DialogDescription>
+            </DialogHeader>
+            <p className="break-all text-sm">申请原因 {review.refund.reason}</p>
+            {review.approve ? <p className="text-sm text-muted">
+              同意后订单将变为已退款。发货前整单退款会自动回补库存，已发出或部分退款请另行核对库存。
+            </p> : (
+              <div>
+                <label htmlFor="reject-reason" className="text-sm text-muted">拒绝原因（必填）</label>
+                <textarea id="reject-reason" className="mt-1 min-h-24 w-full rounded-md border border-border bg-surface p-2 text-sm"
+                  value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} maxLength={200}
+                  disabled={mutation.isPending} placeholder="请说明拒绝退款的具体原因" />
+                <div className="text-right text-xs text-muted">{rejectReason.length} / 200</div>
+              </div>
+            )}
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setReview(null)} disabled={mutation.isPending}>取消</Button>
+              <Button variant={review.approve ? 'default' : 'destructive'}
+                onClick={() => mutation.mutate({ id: review.refund.id, approve: review.approve, reason: rejectReason.trim() })}
+                disabled={mutation.isPending || (!review.approve && !rejectReason.trim())}>
+                {mutation.isPending ? '提交中…' : review.approve ? '确认同意' : '确认拒绝'}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }
@@ -213,13 +214,21 @@ function RefundRow({
 }) {
   return (
     <TableRow>
-      <TableCell className="font-mono text-sm">{refund.id}</TableCell>
-      <TableCell className="font-mono text-sm text-muted">{refund.orderId}</TableCell>
-      <TableCell className="text-muted">{refund.userId}</TableCell>
-      <TableCell className="text-right">{formatPrice(refund.amount)}</TableCell>
-      <TableCell className="max-w-xs truncate" title={refund.reason}>{refund.reason}</TableCell>
-      <TableCell className="text-muted">{formatDateTime(refund.createdAt)}</TableCell>
-      <TableCell>
+      <TableCell className="record-meta font-mono text-sm max-xl:col-span-2 max-xl:row-start-2">
+        <span className="xl:hidden">退款单 </span>{refund.id}
+      </TableCell>
+      <TableCell className="record-name font-mono text-sm max-xl:col-span-2 max-xl:row-start-1">
+        <span className="xl:hidden">订单 </span>
+        <Link className="underline" to={`/admin/orders/${encodeURIComponent(refund.orderId)}`}>{refund.orderId}</Link>
+      </TableCell>
+      <TableCell className="text-muted max-xl:hidden">{refund.userId}</TableCell>
+      <TableCell className="record-amount text-right max-xl:col-start-2 max-xl:row-start-3">{formatPrice(refund.amount)}</TableCell>
+      <TableCell className="min-w-40 max-w-xs whitespace-pre-wrap break-words max-xl:col-span-2 max-xl:row-start-4">
+        <p>{refund.reason}</p>
+        {refund.rejectReason && <p className="mt-1 text-error">拒绝原因 {refund.rejectReason}</p>}
+      </TableCell>
+      <TableCell className="record-meta text-muted max-xl:col-start-1 max-xl:row-start-3">{formatDateTime(refund.createdAt)}</TableCell>
+      <TableCell className="max-xl:col-span-2 max-xl:row-start-5 max-xl:justify-self-end">
         {refund.status === 'REQUESTED' ? (
           <div className="flex gap-1">
             <Button

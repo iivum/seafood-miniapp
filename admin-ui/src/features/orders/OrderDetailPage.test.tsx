@@ -83,6 +83,67 @@ describe('OrderDetailPage 4.18 — 3 列布局契约', () => {
     expect(await screen.findByRole('link', { name: /返回.*列表/ })).toBeInTheDocument();
   });
 
+  it('使用收货和商品快照，账户与商品已删除时仍能核对订单及金额', async () => {
+    mockOrdersApi.detail.mockResolvedValue({
+      customer: null,
+      items: [{ ...paidDetail.items[0], product: null }],
+      order: {
+        ...paidDetail.order,
+        shippingAddress: { name: '小林', phone: '13800000001', city: '厦门市', detail: '海滨路1号' },
+        shippingMethod: 'SF', remark: '请轻放 <到门口联系>',
+        subtotal: 50, shippingFee: 5, discount: 3, totalAmount: 52,
+      },
+    });
+    renderDetailPage();
+    expect(await screen.findByText('小林 13800000001')).toBeInTheDocument();
+    expect(screen.getByText('模拟付款金额')).toBeInTheDocument();
+    expect(screen.getByText(/不会实际扣款或到账/)).toBeInTheDocument();
+    for (const value of ['厦门市 海滨路1号', '账户已不可用', '三文鱼', '请轻放 <到门口联系>', '¥5.00', '−¥3.00', '¥52.00']) {
+      expect(screen.getByText(value)).toBeInTheDocument();
+    }
+  });
+
+  it.each([
+    ['REFUNDING', 'REQUESTED', '申请退款金额'],
+    ['REFUNDED', 'APPROVED', '模拟退款金额'],
+  ])('订单 %s 区分订单金额和部分退款金额', async (status, refundStatus, label) => {
+    mockOrdersApi.detail.mockResolvedValue({
+      ...paidDetail,
+      order: { ...paidDetail.order, status, latestRefund: { status: refundStatus, amount: '12.30' } },
+    });
+    renderDetailPage();
+    expect(await screen.findByText(label)).toBeInTheDocument();
+    expect(screen.getByText('¥12.30')).toBeInTheDocument();
+    expect(screen.getByText(status === 'REFUNDED' ? '原订单金额' : '模拟付款金额')).toBeInTheDocument();
+  });
+
+  it('顾客催发货和上次退款拒绝原因可同时查看', async () => {
+    mockOrdersApi.detail.mockResolvedValue({
+      ...paidDetail,
+      order: {
+        ...paidDetail.order,
+        shipReminderAt: '2026-06-13T10:00:00Z',
+        latestRefund: { status: 'REJECTED', rejectReason: '请核对配送安排' },
+      },
+    });
+    renderDetailPage();
+    expect(await screen.findByText(/顾客已于.*18:00.*提醒发货/)).toBeInTheDocument();
+    expect(screen.getByText(/请核对配送安排/)).toBeInTheDocument();
+    expect(screen.queryByText('模拟退款金额')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '查看退款记录' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '发货' })).toBeEnabled();
+  });
+
+  it('历史待付款订单提示核实地址且无法执行发货', async () => {
+    mockOrdersApi.detail.mockResolvedValue({ ...paidDetail, order: { ...paidDetail.order, status: 'PENDING' } });
+    renderDetailPage();
+    expect(await screen.findByText(/未保存收货地址/)).toBeInTheDocument();
+    expect(screen.getByText('应付金额')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '取消订单' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: '发货' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '打印拣货单' })).not.toBeInTheDocument();
+  });
+
   it('PAID order: shows 发货 button, calls ship', async () => {
     const user = userEvent.setup();
     mockOrdersApi.ship.mockResolvedValue({ ...paidDetail.order, status: 'SHIPPED' });
@@ -90,6 +151,8 @@ describe('OrderDetailPage 4.18 — 3 列布局契约', () => {
     renderDetailPage();
     const shipBtn = await screen.findByRole('button', { name: /发货/ });
     await user.click(shipBtn);
+    expect(mockOrdersApi.ship).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole('button', { name: '确认发货' }));
     await waitFor(() => {
       expect(mockOrdersApi.ship).toHaveBeenCalledWith('o1');
     });
@@ -106,12 +169,11 @@ describe('OrderDetailPage 4.18 — 3 列布局契约', () => {
 
   it('打印拣货单 button opens new window to /api/admin/orders/{id}/print-picklist', async () => {
     mockOrdersApi.detail.mockResolvedValue(paidDetail);
-    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
     renderDetailPage();
-    const printBtn = await screen.findByRole('button', { name: /打印拣货单/ });
-    printBtn.click();
-    expect(openSpy).toHaveBeenCalledWith('/api/admin/orders/o1/print-picklist', '_blank');
-    openSpy.mockRestore();
+    const link = await screen.findByRole('link', { name: /打印拣货单/ });
+    expect(link).toHaveAttribute('href', '/api/admin/orders/o1/print-picklist');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
   });
 
   it('REFUNDING order: shows 前往退款管理 button (navigates to /admin/refunds)', async () => {

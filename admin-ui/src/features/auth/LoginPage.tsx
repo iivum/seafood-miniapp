@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { useAuthStore } from './store';
-import { useLogin } from './queries';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { loginDestination } from './redirect';
+import { useLogin, type LoginError } from './queries';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -28,13 +28,10 @@ const LOCKOUT_KEY = 'seafood-admin-ui:login-lockout';
 interface LockoutState {
   /** 锁定到期时间戳(ms)。null = 未锁。 */
   until: number | null;
-  /** 锁定来源:IP(429) 或 ACCOUNT(423) */
-  scope: 'IP' | 'ACCOUNT' | 'NONE';
+  scope: 'IP' | 'ACCOUNT' | 'RATE' | 'NONE';
 }
 
 export function LoginPage() {
-  const isAuthenticated = useAuthStore((s) => s.isAuthenticated());
-  const hydrated = useAuthStore((s) => s.hydrated);
   const [searchParams] = useSearchParams();
   const { register, handleSubmit, formState, setError, setValue, watch } =
     useForm<LoginFormValues>({
@@ -51,7 +48,7 @@ export function LoginPage() {
   const remember = watch('remember');
 
   // sprint-1-closure 8.2 / 8.3 — 锁定状态 + 倒计时
-  const [lockout, setLockout] = useState<LockoutState>(readLockout());
+  const [lockout, setLockout] = useState<LockoutState>(readLockout);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (lockout.until == null) return;
@@ -68,69 +65,35 @@ export function LoginPage() {
   const secondsLeft = lockout.until == null ? 0 : Math.max(0, Math.ceil((lockout.until - now) / 1000));
   const isLocked = secondsLeft > 0;
 
-  /**
-   * Validate the `from` redirect target against an allowlist of safe
-   * internal paths. Prevents open-redirect via a crafted ?from= URL
-   * (e.g. `//evil.com`, `\\evil.com`, empty string, protocol-relative
-   * URLs). Anything that doesn't match the pattern falls back to
-   * /admin/dashboard.
-   */
-  const rawFrom =
-    searchParams.get('from') ??
-    (location.state as { from?: string } | null)?.from ??
-    '/admin/dashboard';
-  const FROM_PATTERN = /^\/[a-zA-Z0-9_\-/?.&=#%]*$/;
-  const from =
-    FROM_PATTERN.test(rawFrom) && !rawFrom.startsWith('//') && rawFrom.length > 1
-      ? rawFrom
-      : '/admin/dashboard';
-
-  useEffect(() => {
-    if (hydrated && isAuthenticated) {
-      navigate(from, { replace: true });
-    }
-  }, [hydrated, isAuthenticated, navigate, from]);
-
-  if (hydrated && isAuthenticated) {
-    return <Navigate to="/admin/dashboard" replace />;
-  }
+  const from = loginDestination(searchParams.get('from') ?? (location.state as { from?: string } | null)?.from ?? null);
+  const [showHelp, setShowHelp] = useState(false);
 
   const onSubmit = handleSubmit(async (values) => {
+    if (isLocked || login.isPending) return;
     try {
-      // 2.14:记住我(仅持久化 username,非密码 — 安全考虑)
-      if (values.remember) {
-        writeRememberedUsername(values.username);
-      } else {
-        clearRememberedUsername();
-      }
       await login.mutateAsync({ username: values.username, password: values.password });
+      if (values.remember) writeRememberedUsername(values.username);
+      else clearRememberedUsername();
       // 成功登录 → 清锁定状态
       setLockout({ until: null, scope: 'NONE' });
       clearLockout();
       navigate(from, { replace: true });
     } catch (err) {
-      // sprint-1-closure 8.2 / 8.3 — 423 / 429 → 锁定 + 倒计时
-      // useLogin 包装错误时会透传 status/code,这里用宽松的 duck-typing 兼容
-      // (useLogin 抛出 LoginError 仍可能含 status;非 AxiosError 路径下不影响)
-      const status =
-        (err as { status?: number; response?: { status?: number } })?.status ??
-        (err as { response?: { status?: number } })?.response?.status;
-      const code = (err as { code?: string })?.code;
-      if (status === 429 || code === 'AUTH_LOCKED') {
-        // IP 锁:15 分钟倒计时
-        const until = Date.now() + 15 * 60 * 1000;
-        const next: LockoutState = { until, scope: 'IP' };
-        setLockout(next);
-        writeLockout(next);
-        setError('root.serverError', { message: '登录尝试次数过多,请 15 分钟后再试' });
+      const { status, code, retryAfterSeconds } = (err ?? {}) as LoginError;
+      if (status === 401) {
+        setValue('password', '');
+        setError('root.serverError', { message: '用户名或密码错误' });
         return;
       }
-      if (status === 423 || code === 'ACCOUNT_LOCKED') {
-        const until = Date.now() + 15 * 60 * 1000;
-        const next: LockoutState = { until, scope: 'ACCOUNT' };
+      if (status === 429 || status === 423 || code === 'AUTH_LOCKED' || code === 'ACCOUNT_LOCKED') {
+        const scope = code === 'RATE_LIMITED' ? 'RATE'
+          : status === 423 || code === 'ACCOUNT_LOCKED' ? 'ACCOUNT' : 'IP';
+        const seconds = retryAfterSeconds ?? (scope === 'RATE' ? 60 : 900);
+        const currentTime = Date.now();
+        const next: LockoutState = { until: currentTime + seconds * 1000, scope };
+        setNow(currentTime);
         setLockout(next);
         writeLockout(next);
-        setError('root.serverError', { message: '账户已被锁定,请 15 分钟后再试' });
         return;
       }
       const message = err instanceof Error ? err.message : '登录失败';
@@ -192,17 +155,21 @@ export function LoginPage() {
                   htmlFor="remember"
                   className="cursor-pointer text-sm text-muted"
                 >
-                  7 天内免登录
+                  记住用户名
                 </Label>
               </div>
               <button
                 type="button"
                 className="text-sm text-muted underline-offset-2 hover:underline"
-                onClick={() => {/* 忘记密码功能开发中 */}}
+                aria-expanded={showHelp}
+                onClick={() => setShowHelp(!showHelp)}
               >
                 忘记密码？
               </button>
             </div>
+            {showHelp && <p className="text-sm text-muted" role="status">
+              请联系系统管理员重置后台登录密码。
+            </p>}
             {formState.errors.root?.serverError ? (
               <p className="text-sm text-error" role="alert">
                 {formState.errors.root.serverError.message}
@@ -210,16 +177,17 @@ export function LoginPage() {
             ) : null}
             {isLocked ? (
               <p className="text-sm text-error" role="status" aria-live="polite">
-                {lockout.scope === 'IP' ? '当前 IP 已被锁定,' : '当前账户已被锁定,'}
+                {lockout.scope === 'RATE' ? '请求过于频繁，请稍后重试，'
+                  : lockout.scope === 'IP' ? '当前 IP 已被锁定，' : '当前账户已被锁定，'}
                 剩余 {Math.floor(secondsLeft / 60)} 分 {secondsLeft % 60} 秒
               </p>
             ) : null}
             <Button
               type="submit"
               className="w-full"
-              disabled={login.isPending || isLocked}
+              disabled={formState.isSubmitting || login.isPending || isLocked}
             >
-              {login.isPending ? '登录中…' : isLocked ? `锁定中 (${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, '0')})` : '登录'}
+              {login.isPending ? '登录中…' : isLocked ? `${lockout.scope === 'RATE' ? '请稍候' : '锁定中'} (${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, '0')})` : '登录'}
             </Button>
           </form>
         </CardContent>

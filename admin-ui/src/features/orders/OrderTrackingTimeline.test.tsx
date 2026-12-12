@@ -11,9 +11,9 @@ const base: OrderResponse = {
 };
 
 describe('timeline.computeTimelineStages', () => {
-  it('no events: all pending', () => {
+  it('订单已发货且没有轨迹时不虚构运输和签收记录', () => {
     const s = computeTimelineStages({ ...base, status: 'SHIPPED' });
-    expect(s.shipped.done).toBe(false);
+    expect(s.shipped.done).toBe(true);
     expect(s.inTransit.done).toBe(false);
     expect(s.delivered.done).toBe(false);
   });
@@ -53,11 +53,11 @@ describe('timeline.computeTimelineStages', () => {
 });
 
 describe('timeline.shouldShowTimeline', () => {
-  it('shows for SHIPPED / COMPLETED / REFUNDING / REFUNDED', () => {
+  it('退款的订单没有物流时不显示发货时间线', () => {
     expect(shouldShowTimeline({ ...base, status: 'SHIPPED' })).toBe(true);
     expect(shouldShowTimeline({ ...base, status: 'COMPLETED' })).toBe(true);
-    expect(shouldShowTimeline({ ...base, status: 'REFUNDING' })).toBe(true);
-    expect(shouldShowTimeline({ ...base, status: 'REFUNDED' })).toBe(true);
+    expect(shouldShowTimeline({ ...base, status: 'REFUNDING' })).toBe(false);
+    expect(shouldShowTimeline({ ...base, status: 'REFUNDED' })).toBe(false);
   });
   it('hides for PENDING / PAID / CANCELLED', () => {
     expect(shouldShowTimeline({ ...base, status: 'PENDING' })).toBe(false);

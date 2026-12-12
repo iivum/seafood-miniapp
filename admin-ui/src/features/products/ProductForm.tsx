@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { api } from '@/lib/api';
 import { useForm, useFieldArray } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -9,27 +10,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Badge } from '@/components/ui/badge';
 import { PRODUCT_CATEGORIES, PRODUCT_STATUSES } from '@/types/api';
 
-/**
- * 路线图 3.9 / 3.10 / 3.11 — ad-04 商品表单统一封装。
- *
- * <p>3.9 升级:zod schema 完整化(6 字段 + status),错误用 shadcn 标准样式;
- * description 用 textarea 替代 Input(简易版富文本,Sprint 4 升级 tiptap)。
- *
- * <p>3.10 多图上传(file input + preview + 主图标记 ★ + 移除按钮),走 3.6 后端
- * `POST /api/admin/uploads` multipart,成功后 url 入 images 数组。**主图 = images[0]**,
- * 拖拽排序留 Sprint 4(dnd-kit 升级)。
- *
- * <p>3.11 SKU 行内编辑(useFieldArray + zod schema 校验),依赖 3.8 后端 PUT
- * /api/admin/products/{id}/skus 端点(本批未实现,字段已挂;**接口走 ProductForm
- * 的 onSubmit 一次性回传整张 skus 列表,3.8 端点用 replaceSkus 接受**)。
- */
+const statusLabels = { ACTIVE: '在售', OUT_OF_STOCK: '缺货', DISCONTINUED: '已下架' };
+
 const productSchema = z.object({
-  name: z.string().min(1, '请输入商品名称').max(100, '名称不超过 100 字符'),
+  name: z.string().trim().min(1, '请输入商品名称').max(100, '名称不超过 100 字符'),
   description: z.string().max(2000, '描述不超过 2000 字符').default(''),
   price: z.coerce.number().positive('价格必须大于 0'),
   stock: z.coerce.number().int('库存必须为整数').min(0, '库存不能为负数'),
   category: z.string().min(1, '请选择分类'),
-  status: z.enum(PRODUCT_STATUSES as unknown as [string, ...string[]]).default('ACTIVE'),
+  status: z.enum(PRODUCT_STATUSES).default('ACTIVE'),
   imageUrl: z.string().default(''),
   images: z
     .array(
@@ -44,7 +33,7 @@ const productSchema = z.object({
     .array(
       z.object({
         id: z.string().optional(),
-        name: z.string().min(1, 'SKU 名称必填').max(100, 'SKU 名称不超过 100 字符'),
+        name: z.string().trim().min(1, 'SKU 名称必填').max(100, 'SKU 名称不超过 100 字符'),
         specs: z.record(z.string()).default({}),
         price: z.coerce.number().positive('SKU 价格必须大于 0'),
         stock: z.coerce.number().int().min(0, 'SKU 库存不能为负'),
@@ -66,7 +55,7 @@ interface ProductFormProps {
 }
 
 export function ProductForm({ defaultValues, onSubmit, onCancel, submitting, submitLabel = '创建' }: ProductFormProps) {
-  const { register, handleSubmit, formState, setValue, watch, reset, control } = useForm<ProductFormValues>({
+  const { register, handleSubmit, formState, setValue, watch, getValues, control } = useForm<ProductFormValues>({
     resolver: zodResolver(productSchema),
     defaultValues: {
       name: '',
@@ -85,61 +74,57 @@ export function ProductForm({ defaultValues, onSubmit, onCancel, submitting, sub
   const { fields: skuFields, append: appendSku, remove: removeSku } = useFieldArray({ control, name: 'skus' });
   const category = watch('category');
   const status = watch('status');
+  const price = watch('price');
+  const stock = watch('stock');
+  const hasDefaultSku = skuFields.length > 0;
+
+  // 库存决定在售或缺货，只有手动下架才与库存无关。
+  const saleStatus = stock > 0 ? 'ACTIVE' : 'OUT_OF_STOCK';
+  useEffect(() => {
+    if (status !== 'DISCONTINUED' && status !== saleStatus) setValue('status', saleStatus);
+  }, [saleStatus, status, setValue]);
+
+  // 小程序下单使用第一项规格，价格及库存始终由上方的商品字段维护。
+  useEffect(() => {
+    if (hasDefaultSku) {
+      setValue('skus.0.price', price);
+      setValue('skus.0.stock', stock);
+    }
+  }, [hasDefaultSku, price, stock, setValue]);
+
+  function deleteSku(index: number) {
+    const nextDefault = getValues('skus.1');
+    if (index === 0 && nextDefault) {
+      setValue('price', nextDefault.price);
+      setValue('stock', nextDefault.stock);
+    }
+    removeSku(index);
+  }
 
   // 3.10 上传中状态 + 错误
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (defaultValues) {
-      reset({
-        name: defaultValues.name ?? '',
-        description: defaultValues.description ?? '',
-        price: defaultValues.price ?? 0,
-        stock: defaultValues.stock ?? 0,
-        category: defaultValues.category ?? '',
-        status: defaultValues.status ?? 'ACTIVE',
-        imageUrl: defaultValues.imageUrl ?? '',
-        images: defaultValues.images ?? [],
-        skus: defaultValues.skus ?? [],
-      });
-    }
-  }, [defaultValues, reset]);
-
-  /**
-   * 3.10 多文件上传:file input onChange → FormData → POST /api/admin/uploads
-   * → 响应中 url 入 images 数组。
-   */
   async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    if (!files.length || uploading) return;
+    if (imageFields.length + files.length > 9) {
+      setUploadError('最多 9 张图片，请重新选择');
+      return;
+    }
+    if (files.some((f) => !['image/jpeg', 'image/png', 'image/webp'].includes(f.type)
+      || !f.size || f.size > 5 * 1024 * 1024)) {
+      setUploadError('仅支持 5 MB 以内的 JPG、PNG 和 WebP 图片');
+      return;
+    }
     setUploadError(null);
     setUploading(true);
     try {
       const fd = new FormData();
-      for (const f of Array.from(files)) fd.append('files', f);
-      const accessToken = localStorage.getItem('seafood-admin-access');
-      const res = await fetch('/api/admin/uploads', {
-        method: 'POST',
-        body: fd,
-        headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ message: '上传失败' }));
-        throw new Error(err.message || '上传失败');
-      }
-      const data = await res.json();
-      const newImages = (data.files as Array<{ url: string }>).map((f, i) => ({
-        url: f.url,
-        // 第一张新文件若是第一张图,设为主图;否则非主图
-        isPrimary: imageFields.length === 0 && i === 0,
-      })) as Array<{ url: string; isPrimary: boolean }>;
-      appendImage(newImages);
-      // 同步 imageUrl 字段(主图 URL 兼容旧字段)
-      const primary = newImages[0];
-      if (newImages.length > 0 && primary && primary.isPrimary) {
-        setValue('imageUrl', primary.url, { shouldValidate: false });
-      }
+      for (const file of files) fd.append('files', file);
+      const { data } = await api.post<{ files: { url: string }[] }>('/admin/uploads', fd);
+      appendImage(data.files.map(({ url }, i) => ({ url, isPrimary: !getValues('images').length && i === 0 })));
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : '上传失败');
     } finally {
@@ -155,8 +140,7 @@ export function ProductForm({ defaultValues, onSubmit, onCancel, submitting, sub
       onSubmit={handleSubmit(async (values) => {
         // 第一张主图同步到 imageUrl(向后兼容)
         const primary = values.images.find((i) => i.isPrimary) ?? values.images[0];
-        if (primary) values.imageUrl = primary.url;
-        await onSubmit(values);
+        await onSubmit({ ...values, imageUrl: primary?.url ?? '' });
       })}
       noValidate
     >
@@ -180,7 +164,7 @@ export function ProductForm({ defaultValues, onSubmit, onCancel, submitting, sub
           <p className="text-sm text-error">{formState.errors.description.message}</p>
         ) : null}
       </div>
-      <div className="grid grid-cols-3 gap-4">
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
         <div className="space-y-2">
           <Label htmlFor="product-price">价格(元)</Label>
           <Input
@@ -215,9 +199,9 @@ export function ProductForm({ defaultValues, onSubmit, onCancel, submitting, sub
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {PRODUCT_STATUSES.map((s: string) => (
+              {PRODUCT_STATUSES.filter((s) => s === 'DISCONTINUED' || s === saleStatus).map((s) => (
                 <SelectItem key={s} value={s}>
-                  {s}
+                  {statusLabels[s]}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -225,6 +209,9 @@ export function ProductForm({ defaultValues, onSubmit, onCancel, submitting, sub
         </div>
       </div>
       <div className="space-y-2">
+        {status !== 'DISCONTINUED' && (
+          <p className="text-xs text-muted">库存为零时自动标记缺货，补货后恢复在售。手动下架的商品需重新上架。</p>
+        )}
         <Label htmlFor="product-category">分类</Label>
         <Select value={category} onValueChange={(v) => setValue('category', v, { shouldValidate: true })}>
           <SelectTrigger id="product-category" aria-invalid={Boolean(formState.errors.category)}>
@@ -245,14 +232,14 @@ export function ProductForm({ defaultValues, onSubmit, onCancel, submitting, sub
 
       {/* 3.10 多图上传 */}
       <div className="space-y-2">
-        <Label>商品图片(最多 9 张,★ 为主图)</Label>
+        <Label htmlFor="product-images">商品图片（最多 9 张，单张不超过 5 MB）</Label>
         <div className="grid grid-cols-3 gap-2">
           {imageFields.map((field, idx) => {
             const isPrimary = watch(`images.${idx}.isPrimary`);
             return (
               <div key={field.id} className="relative aspect-square rounded-md border border-border overflow-hidden">
                 <img src={watch(`images.${idx}.url`)} alt="" className="w-full h-full object-cover" />
-                <div className="absolute top-1 left-1">
+                <div className="absolute bottom-1 left-1">
                   {isPrimary ? (
                     <Badge className="bg-accent text-surface">★ 主图</Badge>
                   ) : (
@@ -272,13 +259,19 @@ export function ProductForm({ defaultValues, onSubmit, onCancel, submitting, sub
                   variant="destructive"
                   size="sm"
                   className="absolute top-1 right-1 h-6 px-2"
-                  onClick={() => removeImage(idx)}
+                  aria-label={`移除第 ${idx + 1} 张图片`}
+                  onClick={() => {
+                    removeImage(idx);
+                    if (isPrimary && imageFields.length > 1) setValue('images.0.isPrimary', true);
+                    setUploadError(null);
+                  }}
                 >×</Button>
               </div>
             );
           })}
         </div>
         <Input
+          id="product-images"
           type="file"
           accept="image/jpeg,image/png,image/webp"
           multiple
@@ -295,7 +288,7 @@ export function ProductForm({ defaultValues, onSubmit, onCancel, submitting, sub
       {/* 3.11 SKU 行内编辑 */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
-          <Label>SKU 规格(可选,留空用默认 price/stock)</Label>
+          <Label>SKU 规格（可选）</Label>
           <Button
             type="button"
             variant="outline"
@@ -303,35 +296,39 @@ export function ProductForm({ defaultValues, onSubmit, onCancel, submitting, sub
             onClick={() => appendSku({
               name: '',
               specs: {},
-              price: 0,
-              stock: 0,
+              price: skuFields.length ? 0 : price,
+              stock: skuFields.length ? 0 : stock,
               sortOrder: skuFields.length,
             })}
             disabled={skuFields.length >= 50}
           >+ 添加 SKU</Button>
         </div>
+        {hasDefaultSku && <p className="text-xs text-muted">
+          小程序当前按第一项规格下单，价格和库存请在上方修改。其他规格仅保存到商品资料。
+        </p>}
         {skuFields.map((field, idx) => (
-          <div key={field.id} className="grid grid-cols-12 gap-2 items-end p-2 rounded-md border border-border">
-            <div className="col-span-4 space-y-1">
+          <div key={field.id} className="grid grid-cols-2 gap-2 items-end p-3 rounded-md border border-border">
+            <div className="col-span-2 space-y-1">
               <Label htmlFor={`sku-name-${idx}`} className="text-xs">名称</Label>
               <Input id={`sku-name-${idx}`} {...register(`skus.${idx}.name`)} placeholder="如 200g 装" />
             </div>
-            <div className="col-span-2 space-y-1">
+            <div className="space-y-1">
               <Label htmlFor={`sku-price-${idx}`} className="text-xs">价格</Label>
-              <Input id={`sku-price-${idx}`} type="number" step="0.01" {...register(`skus.${idx}.price`, { valueAsNumber: true })} />
+              <Input id={`sku-price-${idx}`} readOnly={idx === 0} type="number" step="0.01" {...register(`skus.${idx}.price`, { valueAsNumber: true })} />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor={`sku-stock-${idx}`} className="text-xs">库存</Label>
+              <Input id={`sku-stock-${idx}`} readOnly={idx === 0} type="number" {...register(`skus.${idx}.stock`, { valueAsNumber: true })} />
             </div>
             <div className="col-span-2 space-y-1">
-              <Label htmlFor={`sku-stock-${idx}`} className="text-xs">库存</Label>
-              <Input id={`sku-stock-${idx}`} type="number" {...register(`skus.${idx}.stock`, { valueAsNumber: true })} />
-            </div>
-            <div className="col-span-3 space-y-1">
               <Label htmlFor={`sku-specs-${idx}`} className="text-xs">规格(逗号分隔)</Label>
               <Input
                 id={`sku-specs-${idx}`}
+                defaultValue={Object.entries(field.specs ?? {}).map(([k, v]) => `${k}=${v}`).join(',')}
                 placeholder="净含量=200g,产地=青岛"
                 onChange={(e) => {
                   const map: Record<string, string> = {};
-                  e.target.value.split(',').forEach((p) => {
+                  e.target.value.split(/[,，]/).forEach((p) => {
                     const [k, v] = p.split('=').map((s) => s?.trim());
                     if (k && v) map[k] = v;
                   });
@@ -339,8 +336,12 @@ export function ProductForm({ defaultValues, onSubmit, onCancel, submitting, sub
                 }}
               />
             </div>
-            <div className="col-span-1">
-              <Button type="button" variant="destructive" size="sm" onClick={() => removeSku(idx)}>×</Button>
+            <div className="col-span-2 flex items-center justify-between">
+              <span className="text-sm text-error">
+                {formState.errors.skus?.[idx]?.name?.message || formState.errors.skus?.[idx]?.price?.message
+                  || formState.errors.skus?.[idx]?.stock?.message}
+              </span>
+              <Button type="button" variant="outline" size="sm" onClick={() => deleteSku(idx)}>移除规格</Button>
             </div>
           </div>
         ))}
@@ -353,7 +354,7 @@ export function ProductForm({ defaultValues, onSubmit, onCancel, submitting, sub
         <Button type="button" variant="outline" onClick={onCancel} disabled={submitting}>
           取消
         </Button>
-        <Button type="submit" disabled={submitting || uploading}>
+        <Button type="submit" disabled={submitting || formState.isSubmitting || uploading}>
           {submitting ? '提交中…' : submitLabel}
         </Button>
       </div>

@@ -36,31 +36,26 @@ export const productsApi = {
     if (params.status) {
       search.set('status', params.status);
     }
-    const res = await api.get<PageResponse<ProductResponse>>(`/products?${search.toString()}`);
+    const res = await api.get<PageResponse<ProductResponse>>(`/admin/products?${search.toString()}`);
     return res.data;
   },
   get: async (id: string): Promise<ProductResponse> => {
-    const res = await api.get<ProductResponse>(`/products/${id}`);
+    const res = await api.get<ProductResponse>(`/admin/products/${encodeURIComponent(id)}`);
     return res.data;
   },
   create: async (body: ProductRequest): Promise<ProductResponse> => {
-    const res = await api.post<ProductResponse>('/products', body);
+    const res = await api.post<ProductResponse>('/admin/products', body);
     return res.data;
   },
   update: async (id: string, body: ProductRequest): Promise<ProductResponse> => {
-    const res = await api.put<ProductResponse>(`/products/${id}`, body);
+    const res = await api.put<ProductResponse>(`/admin/products/${encodeURIComponent(id)}`, body);
     return res.data;
   },
   delete: async (id: string): Promise<void> => {
-    await api.delete(`/products/${id}`);
+    await api.delete(`/admin/products/${encodeURIComponent(id)}`);
   },
-  discontinue: async (id: string): Promise<ProductResponse> => {
-    const res = await api.post<ProductResponse>(`/products/${id}/discontinue`);
-    return res.data;
-  },
-  /** 3.1 复制商品(已接 AdminProductController.duplicate)。 */
   duplicate: async (id: string): Promise<ProductResponse> => {
-    const res = await api.post<ProductResponse>(`/admin/products/${id}/duplicate`);
+    const res = await api.post<ProductResponse>(`/admin/products/${encodeURIComponent(id)}/duplicate`);
     return res.data;
   },
   /** 3.3 批量状态变更(走 AdminProductController.batchStatus)。 */
