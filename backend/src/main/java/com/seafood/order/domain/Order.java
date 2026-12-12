@@ -28,8 +28,20 @@ public record Order(
         String refundId,
         Instant estimatedDelivery,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        ShippingAddress shippingAddress,
+        String remark,
+        String shippingMethod,
+        Instant shipReminderAt
 ) {
+    public Order(String id, String userId, List<OrderItem> items,
+                       BigDecimal subtotal, BigDecimal shippingFee, BigDecimal discount,
+                       BigDecimal totalAmount, OrderStatus status, String cancelReason,
+                       OrderTracking tracking, String refundId, Instant estimatedDelivery,
+                       Instant createdAt, Instant updatedAt) {
+        this(id, userId, items, subtotal, shippingFee, discount, totalAmount, status, cancelReason,
+                tracking, refundId, estimatedDelivery, createdAt, updatedAt, null, null, null, null);
+    }
 
     public Order {
         if (userId == null || userId.isBlank()) {
@@ -91,7 +103,7 @@ public record Order(
     /** SHIPPED → COMPLETED。 */
     public Order markCompleted(Instant when) {
         requireTransition(OrderStatus.Completed.class);
-        return mutate(new OrderStatus.Completed(), null, null, null, when);
+        return mutate(new OrderStatus.Completed(), null, tracking, null, when);
     }
 
     /**
@@ -111,21 +123,23 @@ public record Order(
         return mutate(new OrderStatus.Refunded(), null, tracking, refundId, when);
     }
 
-    /**
-     * 4.8:REFUNDING → COMPLETED(admin 拒绝退款,订单回退到"已签收"业务态)。
-     * 之所以回退到 COMPLETED 而不是 CANCELLED:订单本身履约已完成,只是"没退成";
-     * 业务上仍可走售后期(补发/换货),与 cancel 语义不同。
-     * 拒绝时同时清空 refundId,退回无退款单关联状态。
-     */
+    /** 历史退款仅支持已完成订单，旧记录没有申请前状态。 */
     public Order markRefundRejected(Instant when) {
-        requireTransition(OrderStatus.Completed.class);
-        return mutate(new OrderStatus.Completed(), null, tracking, null, when);
+        return markRefundRejected(null, when);
     }
 
-    /** 任意可取消状态 → CANCELLED。 */
+    public Order markRefundRejected(String previousStatus, Instant when) {
+        OrderStatus previous = previousStatus == null ? new OrderStatus.Completed() : OrderStatus.of(previousStatus);
+        if (!(status instanceof OrderStatus.Refunding) || !OrderAction.REFUND.isAllowedFrom(previous)) {
+            throw new DomainException("退款状态与原订单不符");
+        }
+        return mutate(previous, null, tracking, null, when);
+    }
+
+    /** 仅待付款订单可取消。付款后要走退款流程。 */
     public Order cancel(String reason, Instant when) {
-        if (!(status instanceof OrderStatus.Pending || status instanceof OrderStatus.Paid)) {
-            throw new DomainException("仅 PENDING/PAID 订单可取消,当前:" + status.code());
+        if (!OrderAction.CANCEL.isAllowedFrom(status)) {
+            throw new DomainException("仅待付款订单可取消，已付款请申请退款");
         }
         return mutate(new OrderStatus.Cancelled(), reason == null ? "" : reason, null, null, when);
     }
@@ -178,7 +192,8 @@ public record Order(
      */
     public Order withEstimatedDelivery(Instant newEstimated) {
         return new Order(id, userId, items, subtotal, shippingFee, discount, totalAmount, status,
-                cancelReason, tracking, refundId, newEstimated, createdAt, Instant.now());
+                cancelReason, tracking, refundId, newEstimated, createdAt, Instant.now(),
+                shippingAddress, remark, shippingMethod, shipReminderAt);
     }
 
     private void requireTransition(Class<? extends OrderStatus> target) {
@@ -198,6 +213,6 @@ public record Order(
     private Order mutate(OrderStatus newStatus, String reason, OrderTracking newTracking, String newRefundId, Instant when) {
         return new Order(id, userId, items, subtotal, shippingFee, discount, totalAmount, newStatus, reason,
                 newTracking, newRefundId, estimatedDelivery,
-                createdAt, when == null ? Instant.now() : when);
+                createdAt, when == null ? Instant.now() : when, shippingAddress, remark, shippingMethod, shipReminderAt);
     }
 }

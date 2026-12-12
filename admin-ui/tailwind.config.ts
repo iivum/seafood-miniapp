@@ -78,8 +78,9 @@ const config: Config = {
       zIndex: {
         sidebar: '40',
         header: '30',
-        dropdown: '50',
         modal: '60',
+        // Radix Select 通过 Portal 挂到 body，需高于表单所在的弹窗。
+        dropdown: '65',
         toast: '70',
       },
       transitionDuration: {

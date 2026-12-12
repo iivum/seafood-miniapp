@@ -8,8 +8,6 @@ import OrderListPage from './features/orders/OrderListPage';
 import OrderDetailPage from './features/orders/OrderDetailPage';
 import RefundReviewPage from './features/refunds/RefundReviewPage';
 import BannerListPage from './features/banners/BannerListPage';
-import Sprint0TokenShowcase from './features/spike/Sprint0TokenShowcase';
-import { Toaster } from './components/ui/toaster';
 
 const router = createBrowserRouter([
   { path: '/', element: <Navigate to="/admin/dashboard" replace /> },
@@ -27,8 +25,6 @@ const router = createBrowserRouter([
           { path: 'orders/:id', element: <OrderDetailPage /> },
           { path: 'refunds', element: <RefundReviewPage /> },
           { path: 'banners', element: <BannerListPage /> },
-          // 1.24 Sprint 0 末 spike — token 切流验证页(不进生产,Sprint 1 起删)
-          { path: '_spike', element: <Sprint0TokenShowcase /> },
         ],
       },
     ],
@@ -42,10 +38,5 @@ const router = createBrowserRouter([
 ]);
 
 export function AppRouter() {
-  return (
-    <>
-      <RouterProvider router={router} />
-      <Toaster />
-    </>
-  );
+  return <RouterProvider router={router} />;
 }

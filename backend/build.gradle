@@ -154,7 +154,7 @@ configurations.matching { it.name in ['testRuntimeClasspath', 'pitest'] }.config
 // 作用域参数化(roadmap PR-gating):
 //   · 不传 / -PpitScope=all → 全核心包(nightly + 手动),gate 70(实测基线 72%)
 //   · -PpitScope=order      → 只 order 域,PR 内 ci.yml 检测到 order 改动时跑,floor 80
-//   · -PpitScope=product    → 只 product 域,floor 40
+//   · -PpitScope=product    → 只 product 域,floor 70
 // 各模块 floor 按当前基线、防回退(design D4 反"不可达 gate"):
 //   order ≈83%(domain 90 + app 80)→ 80;product ≈83%(domain 73 + app 97,经
 //   ProductServiceMutationGapTest 补测后从 43% 升至 83%)→ 70(13pt 余量护残余 6 无覆盖变异)。
@@ -172,6 +172,7 @@ def pitMap = [
               threshold: 70],
 ]
 def pitCfg = pitMap[pitScope] ?: pitMap['all']
+def excludedTestTags = (findProperty('excludeTags') ?: '').toString().tokenize(',')*.trim().findAll()
 
 pitest {
     junit5PluginVersion = '1.2.3'
@@ -183,6 +184,10 @@ pitest {
         'com.seafood.SeafoodApplication*',
     ]
     targetTests = pitCfg.tests
+    // PIT 单独启动 JUnit 平台，不继承 test 的标签过滤。未传参数时仍运行全部集成测试。
+    if (excludedTestTags) {
+        excludedGroups = excludedTestTags
+    }
     // gate(design D4):低于阈值 pitest 失败,使"清空方法体仍全绿"的无效测试无法蒙混过关。
     mutationThreshold = pitCfg.threshold
     outputFormats = ['HTML', 'XML']
@@ -332,9 +337,8 @@ tasks.named('test') {
     useJUnitPlatform {
         // Sprint 1: skip Testcontainers-backed tests when -PexcludeTags=docker is passed
         // (useful for environments without Docker, e.g. local dev on a laptop without Docker Desktop)
-        def exclude = project.findProperty('excludeTags')
-        if (exclude != null) {
-            excludeTags exclude.split(',')
+        if (excludedTestTags) {
+            excludeTags(excludedTestTags as String[])
         }
     }
     // JDK 25 强模块封装 — Spring Data Mongo 4.5 的 PreferredConstructor 在解析
@@ -385,6 +389,14 @@ tasks.named('check') { dependsOn 'checkNoRefreshScope' }
 //   2. normalize-native-metadata.sh 排序去重并提交到 META-INF/native-image/
 //   3. 再跑 nativeCompile;若仍缺,迭代 1-2
 //   4. Phase 2 末若 native binary 仍不能 E2E,回退 JVM 部署(design §10 风险 #1)
+// 只在测试所用的 JDK 提供 native-image-agent 时收集元数据。
+// 普通 JDK 25 的 JVM 测试不需要该动态库，GraalVM CI 仍按原配置采集。
+def nativeAgentAvailable = javaToolchains.launcherFor(java.toolchain).map { launcher ->
+    def home = launcher.metadata.installationPath.asFile
+    def library = System.mapLibraryName("native-image-agent")
+    new File(home, "lib/" + library).isFile() || new File(home, "bin/" + library).isFile()
+}
+
 graalvmNative {
     // metadataRepository 启用后,plugin 会把收集到的 metadata 写入
     // `build/native/agent-output/test/` 供 normalize 脚本消费。
@@ -397,7 +409,7 @@ graalvmNative {
     // 访问并把缺失的 JSON 合并到 metadataRepository 输出目录
     agent {
         defaultMode = "standard"
-        enabled = true
+        enabled.set(nativeAgentAvailable)
     }
     binaries {
         main {

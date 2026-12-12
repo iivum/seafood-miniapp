@@ -1,0 +1,168 @@
+{
+  "pages": [
+    {
+      "path": "pages/index/index",
+      "style": {
+        "navigationBarTitleText": "海鲜生鲜商城",
+        "enablePullDownRefresh": true,
+        "backgroundTextStyle": "dark",
+        "navigationStyle": "custom"
+      }
+    },
+    {
+      "path": "pages/category/category",
+      "style": {
+        "navigationBarTitleText": "商品分类",
+        "navigationStyle": "custom",
+        "enablePullDownRefresh": true
+      }
+    },
+    {
+      "path": "pages/cart/cart",
+      "style": {
+        "navigationBarTitleText": "购物车",
+        "enablePullDownRefresh": true,
+        "navigationStyle": "custom"
+      }
+    },
+    {
+      "path": "pages/profile/profile",
+      "style": {
+        "navigationBarTitleText": "个人中心"
+      }
+    }
+  ],
+  "subPackages": [
+    {
+      "root": "pages-sub/product",
+      "pages": [
+        {
+          "path": "product-detail/product-detail",
+          "style": {
+            "navigationBarTitleText": "商品详情",
+            "navigationStyle": "custom"
+          }
+        }
+      ]
+    },
+    {
+      "root": "pages-sub/order",
+      "pages": [
+        {
+          "path": "order-list/order-list",
+          "style": {
+            "navigationBarTitleText": "我的订单",
+            "enablePullDownRefresh": true,
+            "navigationStyle": "custom"
+          }
+        },
+        {
+          "path": "order-detail/order-detail",
+          "style": {
+            "enablePullDownRefresh": true,
+            "navigationStyle": "custom"
+          }
+        },
+        {
+          "path": "order-confirm/order-confirm",
+          "style": {
+            "navigationBarTitleText": "订单确认",
+            "navigationStyle": "custom"
+          }
+        }
+      ]
+    },
+    {
+      "root": "pages-sub/user",
+      "pages": [
+        {
+          "path": "login/login",
+          "style": {
+            "navigationBarTitleText": "登录",
+            "navigationBarBackgroundColor": "#64230d",
+            "navigationBarTextStyle": "white",
+            "backgroundColor": "#fffbf8",
+            "enablePullDownRefresh": false
+          }
+        },
+        {
+          "path": "address/address-list",
+          "style": {
+            "navigationBarTitleText": "地址管理",
+            "navigationStyle": "custom"
+          }
+        },
+        {
+          "path": "address/address-edit",
+          "style": {
+            "navigationBarTitleText": "编辑地址",
+            "navigationBarBackgroundColor": "#667eea",
+            "navigationBarTextStyle": "white",
+            "backgroundColor": "#f5f5f5",
+            "enablePullDownRefresh": false
+          }
+        },
+        {
+          "path": "favorites/favorites-list",
+          "style": {
+            "navigationBarTitleText": "我的收藏",
+            "navigationStyle": "custom",
+            "enablePullDownRefresh": true
+          }
+        },
+        {
+          "path": "footprints/footprints-list",
+          "style": {
+            "navigationBarTitleText": "浏览足迹",
+            "navigationStyle": "custom",
+            "enablePullDownRefresh": true
+          }
+        }
+      ]
+    }
+  ],
+  "globalStyle": {
+    "backgroundTextStyle": "light",
+    "navigationBarBackgroundColor": "#C9744A",
+    "navigationBarTitleText": "海鲜生鲜商城",
+    "navigationBarTextStyle": "white",
+    "enablePullDownRefresh": false
+  },
+  "preloadRule": {
+    "pages/index/index": {
+      "network": "all",
+      "packages": ["pages-sub/product", "pages-sub/order", "pages-sub/user"]
+    }
+  },
+  "tabBar": {
+    "color": "#6b615d",
+    "selectedColor": "#db633c",
+    "backgroundColor": "#fffbf8",
+    "list": [
+      {
+        "pagePath": "pages/index/index",
+        "text": "首页",
+        "iconPath": "static/images/tabbar/home.png",
+        "selectedIconPath": "static/images/tabbar/home-active.png"
+      },
+      {
+        "pagePath": "pages/category/category",
+        "text": "分类",
+        "iconPath": "static/images/tabbar/category.png",
+        "selectedIconPath": "static/images/tabbar/category-active.png"
+      },
+      {
+        "pagePath": "pages/cart/cart",
+        "text": "购物车",
+        "iconPath": "static/images/tabbar/cart.png",
+        "selectedIconPath": "static/images/tabbar/cart-active.png"
+      },
+      {
+        "pagePath": "pages/profile/profile",
+        "text": "我的",
+        "iconPath": "static/images/tabbar/profile.png",
+        "selectedIconPath": "static/images/tabbar/profile-active.png"
+      }
+    ]
+  }
+}

@@ -9,8 +9,7 @@ import { AxiosError } from 'axios';
 
 vi.mock('@/lib/api', () => ({
   api: { post: vi.fn() },
-  readCookie: vi.fn(),
-  writeCookie: vi.fn(),
+  resetCsrf: vi.fn(),
 }));
 
 const mockedApi = api as unknown as { post: ReturnType<typeof vi.fn> };
@@ -44,6 +43,20 @@ describe('useLogin', () => {
     });
     expect(caught).toBeInstanceOf(Error);
     expect(caught?.message).toBe('凭据无效');
+  });
+
+  it.each([
+    [{ code: 'ACCOUNT_LOCKED', retryAfterSeconds: 73 }, undefined, 73],
+    [{ code: 'RATE_LIMITED' }, '12', 12],
+  ] as const)('保留响应体或响应头里的重试时间 %j', async (data, header, seconds) => {
+    mockedApi.post.mockRejectedValueOnce(Object.assign(new AxiosError('request failed'), {
+      response: { status: 429, data, headers: { 'retry-after': header } },
+    }));
+    const { result } = renderHook(() => useLogin(), { wrapper: makeWrapper() });
+    await act(async () => {
+      await expect(result.current.mutateAsync({ username: 'admin', password: 'wrong' }))
+        .rejects.toMatchObject({ code: data.code, retryAfterSeconds: seconds });
+    });
   });
 
   it('falls back to a generic message when no ApiError body is present', async () => {

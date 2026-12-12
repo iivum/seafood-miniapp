@@ -17,6 +17,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
 import { formatPrice } from '@/lib/utils';
 import { Link } from 'react-router-dom';
 import {
@@ -29,7 +30,8 @@ import {
   YAxis,
 } from 'recharts';
 import { dashboardApi } from './api';
-import { useToast } from '@/components/ui/toaster';
+import type { OrderResponse } from '@/types/api';
+import { STATUS_LABEL, STATUS_VARIANT } from '../orders/status';
 
 /* ---- OD ad-02 KPI StatCard ---- */
 function StatCard({
@@ -86,6 +88,7 @@ function TrendChart({ data }: { data: { date: string; count: number }[] }) {
             formatter={(v: number) => [`${v} 单`, '订单数']}
           />
           <Line
+            isAnimationActive={false}
             type="monotone"
             dataKey="count"
             stroke="var(--accent, oklch(64% 0.16 38))"
@@ -100,17 +103,7 @@ function TrendChart({ data }: { data: { date: string; count: number }[] }) {
 }
 
 /* ---- 2.21 近期订单流(最近 10 单)---- */
-function RecentOrdersList({
-  orders,
-}: {
-  orders: {
-    id: string;
-    status: string;
-    totalAmount: string;
-    items: { productName: string; quantity: number }[];
-    createdAt: string;
-  }[];
-}) {
+function RecentOrdersList({ orders }: { orders: OrderResponse[] }) {
   if (orders.length === 0) {
     return <p className="text-sm text-muted">暂无近期订单</p>;
   }
@@ -119,16 +112,15 @@ function RecentOrdersList({
       {orders.map((o) => {
         const first = o.items[0];
         const summary = first
-          ? first.productName + (o.items.length > 1 ? ` 等 ${o.items.length} 件` : '')
+          ? first.productName + ` · 共 ${o.items.reduce((count, item) => count + item.quantity, 0)} 件`
           : '订单详情不可用';
         return (
           <li key={o.id} className="flex items-center justify-between py-3">
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
-                <span className="font-medium text-fg">{o.id}</span>
-                <span className={`status-chip status-chip--${o.status.toLowerCase()}`}>
-                  {o.status}
-                </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <Link className="break-all font-medium text-fg hover:underline"
+                  to={`/admin/orders/${encodeURIComponent(o.id)}`}>{o.id}</Link>
+                <Badge variant={STATUS_VARIANT[o.status]}>{STATUS_LABEL[o.status]}</Badge>
               </div>
               <p className="truncate text-sm text-muted">{summary}</p>
             </div>
@@ -136,6 +128,7 @@ function RecentOrdersList({
               <p className="font-medium text-fg">{formatPrice(o.totalAmount)}</p>
               <p className="text-sm text-muted">
                 {new Date(o.createdAt).toLocaleString('zh-CN', {
+                  timeZone: 'Asia/Shanghai',
                   month: '2-digit',
                   day: '2-digit',
                   hour: '2-digit',
@@ -175,12 +168,12 @@ function LowStockList({
   }
 
   return (
-    <Table>
+    <Table className="max-sm:[&_th]:whitespace-nowrap max-sm:[&_th]:px-2 max-sm:[&_td]:px-2 max-sm:[&_td]:text-sm">
       <TableHeader>
         <TableRow>
           <TableHead>商品</TableHead>
-          <TableHead>分类</TableHead>
-          <TableHead className="text-right">剩余库存</TableHead>
+          <TableHead className="max-sm:hidden">分类</TableHead>
+          <TableHead className="whitespace-nowrap text-right">剩余库存</TableHead>
           <TableHead className="text-right">操作</TableHead>
         </TableRow>
       </TableHeader>
@@ -207,7 +200,7 @@ function LowStockList({
                 <span className="font-medium">{p.name}</span>
               </div>
             </TableCell>
-            <TableCell className="text-muted">{p.category}</TableCell>
+            <TableCell className="text-muted max-sm:hidden">{p.category}</TableCell>
             <TableCell className="text-right">
               {p.stock === 0 ? (
                 <span className="inline-flex items-center rounded-sm border border-destructive/20 bg-destructive/10 px-1.5 py-0.5 text-xs font-medium text-destructive">
@@ -219,8 +212,8 @@ function LowStockList({
             </TableCell>
             <TableCell className="text-right">
               <Link
-                to={`/admin/products?highlight=${p.id}`}
-                className="text-xs text-accent hover:underline"
+                to={`/admin/products?highlight=${encodeURIComponent(p.id)}`}
+                className="whitespace-nowrap text-sm text-accent hover:underline"
               >
                 去补货
               </Link>
@@ -250,7 +243,6 @@ export function DashboardPage() {
     queryKey: ['dashboard'],
     queryFn: dashboardApi.get,
   });
-  const toast = useToast();
 
   if (isLoading) {
     return <DashboardSkeleton />;
@@ -274,33 +266,37 @@ export function DashboardPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">仪表盘</h1>
           <p className="text-sm text-muted">订单、商品、销量概览</p>
         </div>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => toast.show('导出报表功能开发中')}
-        >
-          导出报表
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button asChild size="sm">
+            <Link to="/admin/orders?status=PAID">
+              待发货{data.orderStats.awaitingShipment != null ? ` ${data.orderStats.awaitingShipment} 单` : ''}
+            </Link>
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isRefetching}>
+            {isRefetching ? '刷新中…' : '刷新数据'}
+          </Button>
+        </div>
       </div>
 
-      {/* OD ad-02: TODAY·GMV / ORDERS / AVG ORDER / CONVERSION */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard label="GMV 今日" value={formatPrice(data.orderStats.gmvToday)} hint="UTC+8 当日销售额" />
-        <StatCard label="ORDERS 今日" value={data.orderStats.today} hint="UTC+8 当日 0 点至今" />
-        <StatCard label="AVG ORDER 客单价" value={formatPrice(data.orderStats.avgOrderToday)} hint="今日 GMV / 今日订单数" />
-        <StatCard label="CONVERSION 转化率" value="—" hint="需访客数据,功能开发中" />
+        <StatCard label="今日成交额" value={formatPrice(data.orderStats.gmvToday)} hint="今日下单且已付款，不含退款中和已退款" />
+        <StatCard label="今日新订单" value={data.orderStats.today} hint="UTC+8 当日 0 点至今" />
+        <StatCard label="今日客单价" value={formatPrice(data.orderStats.avgOrderToday)} hint="今日成交金额 ÷ 有效成交单数" />
+        <Link to="/admin/products?status=OUT_OF_STOCK" className="rounded-lg hover:[&>div]:border-accent [&>div]:h-full">
+          <StatCard label="缺货商品" value={`${data.productStats.outOfStock} 款`} hint="查看缺货商品并补货 →" />
+        </Link>
       </div>
 
       {/* 2.20 7 天趋势折线 */}
       <Card>
         <CardHeader>
           <CardTitle>7 天订单趋势</CardTitle>
-          <CardDescription>UTC+8 当日为分界,折线展示每日新增订单数</CardDescription>
+          <CardDescription>按北京时间统计每日新增订单数</CardDescription>
         </CardHeader>
         <CardContent>
           <TrendChart data={data.trend7d} />
@@ -312,10 +308,10 @@ export function DashboardPage() {
         <CardHeader className="flex flex-row items-center justify-between">
           <div>
             <CardTitle>近期订单</CardTitle>
-            <CardDescription>最近 {data.recentOrders.length} 单,按时间倒序</CardDescription>
+            <CardDescription>按下单时间从新到旧显示，最多 10 单</CardDescription>
           </div>
           <Button asChild variant="outline" size="sm">
-            <Link to="/orders">查看全部</Link>
+            <Link to="/admin/orders">查看全部</Link>
           </Button>
         </CardHeader>
         <CardContent>
@@ -328,7 +324,7 @@ export function DashboardPage() {
         <Card>
           <CardHeader>
             <CardTitle>库存预警</CardTitle>
-            <CardDescription>剩余库存 &lt; 10,按库存升序</CardDescription>
+            <CardDescription>库存少于 10 件，按余量从低到高显示，最多 10 款</CardDescription>
           </CardHeader>
           <CardContent className="p-0">
             <LowStockList items={data.lowStock} />
@@ -338,18 +334,19 @@ export function DashboardPage() {
         <Card>
           <CardHeader>
             <CardTitle>分类分布</CardTitle>
-            <CardDescription>各分类在售商品数</CardDescription>
+            <CardDescription>各分类商品总数，含缺货和已下架商品</CardDescription>
           </CardHeader>
           <CardContent>
             <div className="flex flex-wrap gap-2">
               {Object.entries(data.productStats.byCategory).map(([cat, count]) => (
-                <span
+                <Link
                   key={cat}
-                  className="inline-flex items-center gap-1 rounded-md bg-soft px-3 py-1 text-sm text-fg"
+                  to={'/admin/products?category=' + encodeURIComponent(cat)}
+                  className="inline-flex min-h-10 items-center gap-2 rounded-md border border-border bg-bg px-3 text-sm text-fg hover:border-accent hover:bg-accent-soft"
                 >
                   <span className="font-medium">{cat}</span>
-                  <span className="text-muted">{count}</span>
-                </span>
+                  <span className="tabular-nums text-muted">{count} 款</span>
+                </Link>
               ))}
               {Object.keys(data.productStats.byCategory).length === 0 ? (
                 <span className="text-sm text-muted">暂无数据</span>
@@ -362,15 +359,15 @@ export function DashboardPage() {
       <Card>
         <CardHeader>
           <CardTitle>销量 Top 10</CardTitle>
-          <CardDescription>最近 500 单累计销量</CardDescription>
+          <CardDescription>最近 500 单中的有效成交件数</CardDescription>
         </CardHeader>
         <CardContent className="p-0">
-          <Table>
+          <Table className="max-sm:[&_th]:whitespace-nowrap max-sm:[&_th]:px-2 max-sm:[&_td]:px-2 max-sm:[&_td]:text-sm">
             <TableHeader>
               <TableRow>
                 <TableHead className="w-12">#</TableHead>
                 <TableHead>商品</TableHead>
-                <TableHead>分类</TableHead>
+                <TableHead className="max-sm:hidden">分类</TableHead>
                 <TableHead className="text-right">价格</TableHead>
                 <TableHead className="text-right">销量</TableHead>
               </TableRow>
@@ -389,7 +386,7 @@ export function DashboardPage() {
                     <TableCell className="font-medium">
                       {row.product?.name ?? '—'}
                     </TableCell>
-                    <TableCell className="text-muted">
+                    <TableCell className="text-muted max-sm:hidden">
                       {row.product?.category ?? '—'}
                     </TableCell>
                     <TableCell className="text-right">

@@ -50,14 +50,18 @@ public class OrderController {
     }
 
     /**
-     * mp-backend-contract-gaps Task 2a(design.md Gap 2 / D3):body 可选。无 body / items
-     * 为 null 或空 → 现有购物车路径(未变);带非空 items → 显式直接购买建单,绕开购物车。
+     * 新版结算按 fromCart 区分购物车和立即购买。未带新增字段的旧请求兼容无请求体下单。
      */
     @PostMapping
     @PreAuthorize("hasAnyRole('CUSTOMER','ADMIN')")
     public ResponseEntity<OrderResponse> create(@AuthenticationPrincipal UserPrincipal me,
                                                  @Valid @RequestBody(required = false) CreateOrderRequest body) {
         String shippingMethod = body == null ? null : body.shippingMethod();
+        // 旧调用方未提交地址和备注，保留原接口的无请求体及直接购买语义。
+        if (body != null && (body.addressId() != null || body.remark() != null || body.fromCart() != null)) {
+            OrderResponse created = orders.checkout(me, body);
+            return ResponseEntity.created(URI.create("/api/orders/" + created.id())).body(created);
+        }
         OrderResponse created = (body != null && body.items() != null && !body.items().isEmpty())
                 ? orders.create(me.getId(), body.items(), shippingMethod)
                 : orders.create(me.getId(), "wechat", shippingMethod);
@@ -75,9 +79,7 @@ public class OrderController {
     @GetMapping("/{id}")
     @PreAuthorize("hasAnyRole('CUSTOMER','ADMIN')")
     public OrderResponse get(@PathVariable String id) {
-        return orders.list(null, org.springframework.data.domain.PageRequest.of(0, 1))
-                .stream().filter(o -> o.id().equals(id)).findFirst()
-                .orElseThrow(() -> new com.seafood.shared.error.NotFoundException("订单不存在:" + id));
+        return orders.getVisibleOrder(id);
     }
 
     /**

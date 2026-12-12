@@ -3,6 +3,7 @@ package com.seafood.product.application;
 import com.seafood.product.api.dto.ProductStatsResponse;
 import com.seafood.product.domain.ProductStatus;
 import com.seafood.product.infra.ProductRepository;
+import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.aggregation.Aggregation;
 import org.springframework.data.mongodb.core.aggregation.AggregationResults;
@@ -20,6 +21,8 @@ import static org.springframework.data.mongodb.core.aggregation.Aggregation.newA
  * 用 MongoTemplate aggregation 跑 group-by-category。
  */
 @Service
+// MongoTemplate 的手写聚合投影不会被仓库的 AOT 扫描自动发现。
+@RegisterReflectionForBinding(ProductQueryService.CountByCategory.class)
 public class ProductQueryService {
 
     private final ProductRepository repo;
@@ -33,7 +36,7 @@ public class ProductQueryService {
     public ProductStatsResponse stats() {
         long total = repo.count();
         long onSale = repo.countByStatus(ProductStatus.ACTIVE);
-        long outOfStock = repo.countByStock(0);
+        long outOfStock = repo.countByStatus(ProductStatus.OUT_OF_STOCK);
 
         Map<String, Long> byCategory = new LinkedHashMap<>();
         Aggregation agg = newAggregation(
@@ -47,15 +50,10 @@ public class ProductQueryService {
         return new ProductStatsResponse(total, onSale, outOfStock, byCategory);
     }
 
-    /**
-     * 路线图 2.18:库存预警(默认 < 10)。返回按 stock 升序的候选列表,
-     * 调用方(AdminBffService)按 limit 截 top N 即可。
-     *
-     * <p>50 条 seed 规模用全表扫;万级商品后加 stock 索引 + Pageable 优化。
-     */
+    /** 返回最需要补货的 10 款在售或缺货商品。 */
     public List<com.seafood.product.api.dto.ProductResponse> lowStock(int threshold) {
-        return repo.findByStockLessThan(threshold).stream()
-                .sorted((a, b) -> Integer.compare(a.getStock(), b.getStock()))
+        return repo.findTop10ByStatusInAndStockLessThanOrderByStockAscIdAsc(
+                        List.of(ProductStatus.ACTIVE, ProductStatus.OUT_OF_STOCK), threshold).stream()
                 .map(com.seafood.product.infra.ProductMapper::toDomain)
                 .map(com.seafood.product.api.dto.ProductResponse::from)
                 .toList();

@@ -18,10 +18,10 @@ class OrderStatusTest {
     }
 
     @Test
-    void paidCanGoToShippedOrCancelled() {
+    void paidCanShipButCannotCancel() {
         OrderStatus p = new OrderStatus.Paid();
         assertThat(p.canTransitionTo(new OrderStatus.Shipped())).isTrue();
-        assertThat(p.canTransitionTo(new OrderStatus.Cancelled())).isTrue();
+        assertThat(p.canTransitionTo(new OrderStatus.Cancelled())).isFalse();
         assertThat(p.canTransitionTo(new OrderStatus.Pending())).isFalse();
     }
 
@@ -57,7 +57,7 @@ class OrderStatusTest {
         assertThat(r.canTransitionTo(new OrderStatus.Completed())).isTrue();
         // 其它都禁止
         assertThat(r.canTransitionTo(new OrderStatus.Cancelled())).isFalse();
-        assertThat(r.canTransitionTo(new OrderStatus.Paid())).isFalse();
+        assertThat(r.canTransitionTo(new OrderStatus.Paid())).isTrue();
     }
 
     @Test

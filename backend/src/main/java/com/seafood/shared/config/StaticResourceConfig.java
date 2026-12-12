@@ -88,6 +88,7 @@ public class StaticResourceConfig implements WebMvcConfigurer {
         return RouterFunctions.route()
                 .GET("/admin", req -> serveIndex())
                 .GET("/admin/", req -> serveIndex())
+                .GET("/admin/orders/{id:[^.]+}", req -> serveIndex())
                 .GET("/admin/{path:^(?!.*\\.[a-zA-Z0-9]+$).*$}", req -> {
                     String subPath = req.pathVariable("path");
                     // 已存在资源(由 addResourceHandlers 处理)不被本规则覆盖;

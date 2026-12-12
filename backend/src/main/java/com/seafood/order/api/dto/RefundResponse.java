@@ -19,7 +19,9 @@ public record RefundResponse(
         String reason,
         String status,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        String originalOrderStatus,
+        String rejectReason
 ) {
     public static RefundResponse from(Refund r) {
         return new RefundResponse(
@@ -30,6 +32,6 @@ public record RefundResponse(
                 r.reason(),
                 r.status().code(),
                 r.createdAt(),
-                r.updatedAt());
+                r.updatedAt(), r.originalOrderStatus(), r.rejectReason());
     }
 }

@@ -20,7 +20,7 @@ describe('DashboardPage', () => {
 
   it('renders the dashboard with stats', async () => {
     mockDashboard.get.mockResolvedValueOnce({
-      orderStats: { today: 5, week: 20, month: 100, gmvToday: 1580, avgOrderToday: 316 },
+      orderStats: { today: 5, week: 20, month: 100, gmvToday: 1580, avgOrderToday: 316, awaitingShipment: 7 },
       productStats: { total: 50, onSale: 45, outOfStock: 5, byCategory: { 鱼类: 12, 虾蟹: 8 } },
       topProducts: [
         {
@@ -82,10 +82,16 @@ describe('DashboardPage', () => {
       expect(screen.getAllByText('大龙虾').length).toBeGreaterThan(0);
     });
     expect(screen.getByText('5')).toBeInTheDocument(); // today orders
-    expect(screen.getByText('GMV 今日')).toBeInTheDocument(); // OD ad-02 KPI
+    expect(screen.getByText('今日成交额')).toBeInTheDocument(); // OD ad-02 KPI
     expect(screen.getByText('¥1580.00')).toBeInTheDocument(); // gmvToday formatted
     expect(screen.getByText('¥316.00')).toBeInTheDocument(); // avgOrderToday formatted
-    expect(screen.getByText('CONVERSION 转化率')).toBeInTheDocument(); // placeholder card
+    expect(screen.getByText('缺货商品')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '待发货 7 单' })).toHaveAttribute('href', '/admin/orders?status=PAID');
+    expect(screen.getByRole('link', { name: /缺货商品/ })).toHaveAttribute('href', '/admin/products?status=OUT_OF_STOCK');
+    expect(screen.getByText('各分类商品总数，含缺货和已下架商品')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '鱼类 12 款' })).toHaveAttribute(
+      'href', '/admin/products?category=' + encodeURIComponent('鱼类'),
+    );
   });
 
   it('shows error state with retry button when request fails', async () => {

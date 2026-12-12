@@ -10,15 +10,8 @@ networks:
 
 volumes:
   mongodb_data:
-  # v2 视觉 5.14 — 上传文件持久化(named volume,留作 opt-in 给需要持久化的部署)。
-  # **默认未挂载** — 改用下面的 tmpfs 显式 uid/gid=65532,绕开 distroless
-  # nonroot 用户不能写 /app/var/seafood/uploads(named volume 首次挂载是
-  # root-owned,而容器 USER nonroot 即 65532,启动期 UploadWritabilityChecker
-  # fail-fast 把 native binary 拉崩,CI smoke 跟着 FAIL)。
-  # 启用持久化:取消下方 tmpfs mount 注释,改挂 `seafood_uploads:/app/var/seafood/uploads`,
-  # 并在 service `seafood-backend` 前加一个 busybox init 容器 chown -R 65532:65532
-  # /app/var/seafood/uploads(见 docs/operations/upload-persistence.md 如有)。
-  # seafood_uploads:
+  # 旧版使用 tmpfs 的环境，升级前请先导出原容器中的图片。
+  seafood_uploads:
 
 services:
   # ===========================================
@@ -28,7 +21,7 @@ services:
     image: mongo:7
     container_name: seafood-mongodb
     ports:
-      - "27017:27017"
+      - "127.0.0.1:${MONGODB_PORT:-27017}:27017"
     volumes:
       - mongodb_data:/data/db
     networks:
@@ -69,21 +62,15 @@ services:
     # `docker load` 在多机部署中复用。
     image: seafood-backend:native
     container_name: seafood-backend
+    # 给映射的原生代码、线程栈和驱动缓冲区预留空间。部分嵌套环境会误读宿主机内存。
+    command: ["-Xmx128m"]
     ports:
       - "8080:8080"
     networks:
       - seafood-network
-    # 5.14 上传目录 — distroless nonroot (UID 65532) 不能写 named volume
-    # 首次挂载的 root-owned mount point。改用 tmpfs 挂载,docker compose 默
-    # 认 mode 1777(world-writable + sticky),nonroot 可写,启动期 writability
-    # check 通过。容量 100M(可调,单 admin product image 上限 5M + sku
-    # 列表,100M 容纳约 20 个并发任务)。数据非持久:容器重启后丢失。
-    # 需要持久化见 volumes: 段 `seafood_uploads` 注释。
+    # 新卷从镜像中继承上传目录的 UID/GID 65532。已有卷需另行核对权限。
     volumes:
-      - type: tmpfs
-        target: /app/var/seafood/uploads
-        tmpfs:
-          size: 100m
+      - seafood_uploads:/app/var/seafood/uploads
     depends_on:
       mongodb:
         condition: service_healthy
@@ -123,8 +110,11 @@ services:
       # `spring.data.mongodb` deprecated,被静默忽略 → 默认 localhost:27017)。
       # env var 同步改 `SPRING_MONGODB_URI`。`MONGODB_URI` 由 relaxed binding
       # 自动映射到 `spring.mongodb.uri`。
-      SPRING_MONGODB_URI: ${SPRING_MONGODB_URI:-mongodb://mongodb:27017/seafood}
+      SPRING_MONGODB_URI: ${SPRING_MONGODB_URI:-${MONGODB_URI:-mongodb://mongodb:27017/seafood}}
+      SEAFOOD_ORDERS_TRANSACTIONS: ${SEAFOOD_ORDERS_TRANSACTIONS:-false}
       # PR review #8:admin bootstrap 密码必填,缺即 fail-fast(@Value 无默认 + adminLogin 启动期校验)
+      ADMIN_COOKIE_SECURE: ${ADMIN_COOKIE_SECURE:-false}
+      ADMIN_BOOTSTRAP_USERNAME: ${ADMIN_BOOTSTRAP_USERNAME:-admin}
       ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:?ADMIN_BOOTSTRAP_PASSWORD must be set, no default}
       # 5.14 — 容器内上传根目录(/app/var/seafood/uploads 与 volume 挂载点对齐)
       SEAFOOD_UPLOAD_DIR: /app/var/seafood/uploads

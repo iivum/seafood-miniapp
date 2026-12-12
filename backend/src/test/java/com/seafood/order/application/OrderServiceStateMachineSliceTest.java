@@ -8,6 +8,11 @@ import com.seafood.product.infra.ProductRepository;
 import com.seafood.testsupport.builders.OrderBuilder;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import com.seafood.shared.security.Role;
+import com.seafood.shared.security.UserPrincipal;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -34,10 +39,18 @@ class OrderServiceStateMachineSliceTest {
 
     @BeforeEach
     void setUp() {
+        var customer = new UserPrincipal("u-test", Role.CUSTOMER);
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(customer, null, customer.getAuthorities()));
         lenient().when(meterRegistry.counter(anyString(), any(String[].class)))
             .thenReturn(org.mockito.Mockito.mock(Counter.class));
         orderService = new OrderService(orderRepository, cartRepository,
             productRepository, refundRepository, meterRegistry);
+    }
+
+    @AfterEach
+    void clearUser() {
+        SecurityContextHolder.clearContext();
     }
 
     private static OrderDocument doc(String id, String status) {
@@ -54,11 +67,12 @@ class OrderServiceStateMachineSliceTest {
     }
 
     @Test
-    void cancel_paidOrder_succeeds() {
+    void cancel_pendingOrder_succeeds() {
         when(orderRepository.findById("o-1"))
-            .thenReturn(Optional.of(doc("o-1", "PAID")));
-        when(orderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+            .thenReturn(Optional.of(doc("o-1", "PENDING")));
+        when(orderRepository.updateStatusIfCurrent(anyString(), anyString(), anyString(), any(), any())).thenReturn(1L);
 
+        when(productRepository.restoreStock(anyString(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(1L);
         var resp = orderService.cancel("o-1", "user changed mind");
 
         assertThat(resp.status()).isEqualTo("CANCELLED");
@@ -69,7 +83,7 @@ class OrderServiceStateMachineSliceTest {
     void markPaid_pendingOrder_succeeds() {
         when(orderRepository.findById("o-1"))
             .thenReturn(Optional.of(doc("o-1", "PENDING")));
-        when(orderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(orderRepository.updateStatusIfCurrent(anyString(), anyString(), anyString(), any(), any())).thenReturn(1L);
 
         var resp = orderService.markPaid("o-1");
 
@@ -80,7 +94,7 @@ class OrderServiceStateMachineSliceTest {
     void confirmReceive_shippedOrder_succeeds() {
         when(orderRepository.findById("o-1"))
             .thenReturn(Optional.of(doc("o-1", "SHIPPED")));
-        when(orderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(orderRepository.updateStatusIfCurrent(anyString(), anyString(), anyString(), any(), any())).thenReturn(1L);
 
         var resp = orderService.confirmReceive("o-1");
 

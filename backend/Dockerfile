@@ -20,20 +20,18 @@
 #   * image 无 openjdk / java 二进制(distroless 不带)
 #   * USER nonroot(UID 65532)保最小攻击面
 #
-# CI 修复(distroless 镜像选型历史):
-#   gcr.io/distroless/base-debian12:nonroot 缺 zlib (libz.so.1),native binary
-#   启动报 'error while loading shared libraries: libz.so.1'。改用
-#   gcr.io/distroless/cc-debian12:nonroot —— 多带 glibc + 常用 lib
-#   (含 zlib、libstdc++、libgcc),体积只多 ~10MB,启动 0 退化。
+# 保留 distroless 的非特权运行环境。Debian 13 版包含更新的 glibc 和 OpenSSL。
 # =============================================================
 
 # ----- runtime -----
-FROM gcr.io/distroless/cc-debian12:nonroot
+FROM gcr.io/distroless/cc-debian13:nonroot
+# Populate a new Docker volume from a directory owned by the same UID as the app.
+USER 65532:65532
+WORKDIR /app/var/seafood/uploads
 WORKDIR /app
 # 从 build context 直接 COPY 预编译好的 native binary(由 native.yml 前置
 # step 产出)。build context 根 = backend/,故源路径是
 # build/native/nativeCompile/seafood-backend。
-COPY build/native/nativeCompile/seafood-backend /seafood-backend
+COPY --chmod=0755 build/native/nativeCompile/seafood-backend /seafood-backend
 EXPOSE 8080
-USER nonroot
 ENTRYPOINT ["/seafood-backend"]

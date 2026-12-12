@@ -47,11 +47,12 @@ function toForm(b: BannerResponse): BannerRequest {
 export default function BannerListPage() {
   const queryClient = useQueryClient();
   const toast = useToast();
+  const [deleting, setDeleting] = useState<BannerResponse | null>(null);
   const [editing, setEditing] = useState<BannerResponse | null>(null);
   const [creating, setCreating] = useState(false);
   const [form, setForm] = useState<BannerRequest>(EMPTY_FORM);
 
-  const { data, isLoading, isError } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['banners'],
     queryFn: bannersApi.listAll,
   });
@@ -69,30 +70,31 @@ export default function BannerListPage() {
   const createMutation = useMutation({
     mutationFn: (body: BannerRequest) => bannersApi.create(body),
     onSuccess: () => {
-      toast.success('Banner 已创建');
+      toast.success('轮播图已创建');
       invalidate();
       closeDialog();
     },
-    onError: () => toast.error('创建失败'),
+    onError: (error: Error) => toast.error(error.message || '创建失败'),
   });
 
   const updateMutation = useMutation({
     mutationFn: ({ id, body }: { id: string; body: BannerRequest }) => bannersApi.update(id, body),
     onSuccess: () => {
-      toast.success('Banner 已更新');
+      toast.success('轮播图已更新');
       invalidate();
       closeDialog();
     },
-    onError: () => toast.error('更新失败'),
+    onError: (error: Error) => toast.error(error.message || '更新失败'),
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => bannersApi.delete(id),
     onSuccess: () => {
-      toast.success('Banner 已删除');
+      setDeleting(null);
+      toast.success('轮播图已删除');
       invalidate();
     },
-    onError: () => toast.error('删除失败'),
+    onError: (error: Error) => toast.error(error.message || '删除失败'),
   });
 
   const openCreate = () => {
@@ -106,8 +108,16 @@ export default function BannerListPage() {
   };
 
   const submit = () => {
+    if (saving) return;
+    if (!Number.isInteger(form.sortOrder) || form.sortOrder < 0) {
+      toast.error('排序应为非负整数');
+      return;
+    }
     const body: BannerRequest = {
       ...form,
+      title: form.title.trim(),
+      subtitle: form.subtitle.trim(),
+      emoji: form.emoji.trim(),
       targetProductId: form.targetProductId?.trim() ? form.targetProductId.trim() : null,
       sortOrder: Number(form.sortOrder) || 0,
     };
@@ -123,17 +133,17 @@ export default function BannerListPage() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold">Banner 管理</h1>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-2xl font-semibold">轮播图管理</h1>
         <Button onClick={openCreate}>
           <Plus className="mr-2 h-4 w-4" />
-          新建 Banner
+          新建轮播图
         </Button>
       </div>
 
       <Card>
         <CardHeader>
-          <CardTitle>首页轮播 Banner</CardTitle>
+          <CardTitle>首页轮播图</CardTitle>
         </CardHeader>
         <CardContent>
           {isLoading ? (
@@ -142,11 +152,11 @@ export default function BannerListPage() {
               <Skeleton className="h-10 w-full" />
             </div>
           ) : isError ? (
-            <p className="text-sm text-destructive">加载 banner 失败</p>
+            <p className="text-sm text-error">加载失败 <Button variant="outline" onClick={() => void refetch()}>重试</Button></p>
           ) : !data || data.length === 0 ? (
-            <p className="text-sm text-muted-foreground">暂无 banner</p>
+            <p className="text-sm text-muted">暂无轮播图</p>
           ) : (
-            <Table>
+            <Table className="admin-records whitespace-nowrap">
               <TableHeader>
                 <TableRow>
                   <TableHead>排序</TableHead>
@@ -160,19 +170,19 @@ export default function BannerListPage() {
               <TableBody>
                 {data.map((b) => (
                   <TableRow key={b.id}>
-                    <TableCell>{b.sortOrder}</TableCell>
-                    <TableCell>
+                    <TableCell className="record-meta max-xl:col-start-1 max-xl:row-start-3"><span className="xl:hidden">排序 </span>{b.sortOrder}</TableCell>
+                    <TableCell className="record-name max-xl:col-start-1 max-xl:row-start-1">
                       <span className="mr-1">{b.emoji}</span>
                       {b.title}
                     </TableCell>
-                    <TableCell className="text-muted-foreground">{b.subtitle}</TableCell>
-                    <TableCell>{b.tone}</TableCell>
-                    <TableCell>
+                    <TableCell className="text-muted max-xl:col-span-2 max-xl:row-start-2">{b.subtitle}</TableCell>
+                    <TableCell className="record-meta max-xl:col-start-1 max-xl:row-start-4">{b.tone === 'ACCENT' ? '暖橘' : '柔和'}</TableCell>
+                    <TableCell className="max-xl:col-start-2 max-xl:row-start-1 max-xl:text-right">
                       <Badge variant={b.status === 'ACTIVE' ? 'default' : 'secondary'}>
                         {b.status === 'ACTIVE' ? '启用' : '停用'}
                       </Badge>
                     </TableCell>
-                    <TableCell className="text-right">
+                    <TableCell className="text-right max-xl:col-start-2 max-xl:row-span-2 max-xl:row-start-3">
                       <Button variant="ghost" size="sm" aria-label="编辑" onClick={() => openEdit(b)}>
                         <Pencil className="h-4 w-4" />
                       </Button>
@@ -180,7 +190,7 @@ export default function BannerListPage() {
                         variant="ghost"
                         size="sm"
                         aria-label="删除"
-                        onClick={() => deleteMutation.mutate(b.id)}
+                        onClick={() => setDeleting(b)}
                       >
                         <Trash2 className="h-4 w-4" />
                       </Button>
@@ -193,11 +203,11 @@ export default function BannerListPage() {
         </CardContent>
       </Card>
 
-      <Dialog open={dialogOpen} onOpenChange={(open) => !open && closeDialog()}>
+      <Dialog open={dialogOpen} onOpenChange={(open) => !open && !saving && closeDialog()}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{editing ? '编辑 Banner' : '新建 Banner'}</DialogTitle>
-            <DialogDescription>首页 hero 轮播。空 targetProductId = 纯展示,不跳转。</DialogDescription>
+            <DialogTitle>{editing ? '编辑轮播图' : '新建轮播图'}</DialogTitle>
+            <DialogDescription>目标商品留空时，轮播图仅展示。排序值越小越靠前。</DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
@@ -210,7 +220,7 @@ export default function BannerListPage() {
                   <SelectContent>
                     {BANNER_TONES.map((t) => (
                       <SelectItem key={t} value={t}>
-                        {t}
+                        {t === 'ACCENT' ? '暖橘' : '柔和'}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -254,7 +264,7 @@ export default function BannerListPage() {
                 <Label htmlFor="banner-sort">排序</Label>
                 <Input
                   id="banner-sort"
-                  type="number"
+                  type="number" min="0" step="1"
                   value={form.sortOrder}
                   onChange={(e) => setForm({ ...form, sortOrder: Number(e.target.value) })}
                 />
@@ -277,12 +287,25 @@ export default function BannerListPage() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={closeDialog}>
+            <Button variant="outline" disabled={saving} onClick={closeDialog}>
               取消
             </Button>
             <Button onClick={submit} disabled={saving || !form.title.trim() || !form.subtitle.trim() || !form.emoji.trim()}>
               {saving ? '保存中…' : '保存'}
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={Boolean(deleting)} onOpenChange={(open) => { if (!open && !deleteMutation.isPending) setDeleting(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>删除轮播图</DialogTitle>
+            <DialogDescription>确认删除「{deleting?.title}」？删除后无法恢复。</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" disabled={deleteMutation.isPending} onClick={() => setDeleting(null)}>取消</Button>
+            <Button variant="destructive" disabled={deleteMutation.isPending}
+              onClick={() => deleting && deleteMutation.mutate(deleting.id)}>确认删除</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -1,4 +1,5 @@
-import { Navigate, Outlet, useLocation } from 'react-router-dom';
+import { loginDestination } from '@/features/auth/redirect';
+import { Navigate, Outlet, useLocation, useSearchParams } from 'react-router-dom';
 import { useAuthStore } from '@/features/auth/store';
 
 /**
@@ -27,6 +28,7 @@ export function RequireAuth() {
 }
 
 export function RequireAnonymous() {
+  const [params] = useSearchParams();
   const hydrated = useAuthStore((s) => s.hydrated);
   const isAuthed = useAuthStore((s) => s.isAuthenticated());
 
@@ -37,7 +39,7 @@ export function RequireAnonymous() {
   }
 
   if (isAuthed) {
-    return <Navigate to="/admin/dashboard" replace />;
+    return <Navigate to={loginDestination(params.get('from'))} replace />;
   }
 
   return <Outlet />;

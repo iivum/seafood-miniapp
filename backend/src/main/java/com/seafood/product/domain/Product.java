@@ -34,10 +34,21 @@ public record Product(
         ProductStatus status,
         List<Sku> skus,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        List<String> imageUrls
 ) {
+    public Product(String id, String name, String description, BigDecimal price, int stock,
+                   ProductCategory category, String imageUrl, ProductStatus status,
+                   List<Sku> skus, Instant createdAt, Instant updatedAt) {
+        this(id, name, description, price, stock, category, imageUrl, status, skus, createdAt, updatedAt, null);
+    }
+
 
     public Product {
+        imageUrls = imageUrls == null
+                ? (imageUrl == null || imageUrl.isBlank() ? List.of() : List.of(imageUrl))
+                : List.copyOf(imageUrls);
+        if (imageUrls.size() > 9) throw new DomainException("商品图片不能超过 9 张");
         if (name == null || name.isBlank()) {
             throw new DomainException("商品名称不能为空");
         }
@@ -86,13 +97,21 @@ public record Product(
             throw new DomainException("库存不足:仅剩 " + this.stock + ",需要 " + quantity);
         }
         return new Product(id, name, description, price, stock - quantity,
-                category, imageUrl, status, skus, createdAt, Instant.now());
+                category, imageUrl, status, syncDefaultSku(price, stock - quantity), createdAt, Instant.now(), imageUrls);
+    }
+
+    public List<Sku> syncDefaultSku(BigDecimal price, int stock) {
+        if (skus.isEmpty()) return skus;
+        var values = new java.util.ArrayList<>(skus);
+        Sku first = values.getFirst();
+        values.set(0, new Sku(first.id(), first.name(), first.specs(), price, stock, first.sortOrder()));
+        return values;
     }
 
     /** 上架 / 下架。 */
     public Product withStatus(ProductStatus newStatus) {
         return new Product(id, name, description, price, stock, category, imageUrl,
-                newStatus, skus, createdAt, Instant.now());
+                newStatus, skus, createdAt, Instant.now(), imageUrls);
     }
 
     /** 更新基础信息(name/desc/price/image),价格校验同上。 */
@@ -104,7 +123,7 @@ public record Product(
             throw new DomainException("商品价格必须大于 0");
         }
         return new Product(id, name, description, price, stock, category, imageUrl,
-                status, skus, createdAt, Instant.now());
+                status, syncDefaultSku(price, stock), createdAt, Instant.now(), imageUrls);
     }
 
     /**
@@ -130,6 +149,6 @@ public record Product(
             }
         }
         return new Product(id, name, description, price, stock, category, imageUrl,
-                status, newSkus, createdAt, Instant.now());
+                status, newSkus, createdAt, Instant.now(), imageUrls);
     }
 }

@@ -34,6 +34,13 @@ public class RefundDocument {
 
     private BigDecimal amount;
     private String reason;
+    private String originalOrderStatus;
+    private String rejectReason;
+
+    public String getOriginalOrderStatus() { return originalOrderStatus; }
+    public void setOriginalOrderStatus(String value) { originalOrderStatus = value; }
+    public String getRejectReason() { return rejectReason; }
+    public void setRejectReason(String value) { rejectReason = value; }
     private Instant createdAt;
     private Instant updatedAt;
 

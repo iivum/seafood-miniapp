@@ -12,6 +12,9 @@
 build/
 # P0 #2 修复:放回 native binary 让 Dockerfile COPY 能拿到
 !build/native/nativeCompile/seafood-backend
+# Dockerfile.jvm 直接读取 bootJar 产物，跳过普通的非可执行 jar。
+!build/libs/seafood-backend-*.jar
+build/libs/*-plain.jar
 .classpath
 .project
 .settings/

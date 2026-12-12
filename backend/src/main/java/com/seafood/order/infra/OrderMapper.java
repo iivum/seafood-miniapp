@@ -24,7 +24,7 @@ public final class OrderMapper {
                 d.getRefundId(),
                 d.getEstimatedDelivery(),
                 d.getCreatedAt(),
-                d.getUpdatedAt());
+                d.getUpdatedAt(), d.getShippingAddress(), d.getRemark(), d.getShippingMethod(), d.getShipReminderAt());
     }
 
     public static OrderDocument toDocument(Order o) {
@@ -43,6 +43,10 @@ public final class OrderMapper {
         d.setEstimatedDelivery(o.estimatedDelivery());
         d.setCreatedAt(o.createdAt());
         d.setUpdatedAt(o.updatedAt());
+        d.setShippingAddress(o.shippingAddress());
+        d.setRemark(o.remark());
+        d.setShippingMethod(o.shippingMethod());
+        d.setShipReminderAt(o.shipReminderAt());
         return d;
     }
 }

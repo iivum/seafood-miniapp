@@ -58,7 +58,13 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         // sprint-1-closure 2.x + 验证发现:admin-ui 走 httpOnly cookie,filter 必须能读
         // 否则登录后 dashboard 拿 403。原实现只读 Authorization header。
-        String token = extractToken(req);
+        // 登录不复用旧会话。轮换或撤销过的 Cookie 不应阻塞重新登录。
+        if (req.getRequestURI().equals("/api/admin/auth/cookie-login")) {
+            chain.doFilter(req, res);
+            return;
+        }
+        String bearer = bearerToken(req);
+        String token = bearer != null ? bearer : adminCookie(req);
         if (token == null || token.isEmpty()) {
             chain.doFilter(req, res);
             return;
@@ -90,6 +96,14 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             return;
         }
 
+        if (bearer == null && !java.util.Set.of("GET", "HEAD", "OPTIONS").contains(req.getMethod())
+                && !AdminCsrf.matches(token, req.getHeader("X-CSRF-Token"))) {
+            res.setStatus(HttpStatus.FORBIDDEN.value());
+            res.setContentType(MediaType.APPLICATION_JSON_VALUE);
+            objectMapper.writeValue(res.getOutputStream(),
+                    new ErrorResponse("CSRF_TOKEN_MISMATCH", "页面已过期，请刷新后重试", null));
+            return;
+        }
         Role role = Role.valueOf(roleStr);
         UserPrincipal principal = new UserPrincipal(userId, role);
         var auth = new UsernamePasswordAuthenticationToken(
@@ -107,13 +121,16 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
      * 提取 token:优先 Authorization: Bearer,其次 admin path 读 seafood_admin_token cookie。
      * cookie 仅在 admin 路径读(user 端目前无 cookie auth,只 Bearer)。
      */
-    private String extractToken(HttpServletRequest req) {
+    private String bearerToken(HttpServletRequest req) {
         String header = req.getHeader("Authorization");
         if (header != null && header.startsWith(BEARER)) {
             String t = header.substring(BEARER.length()).trim();
             if (!t.isEmpty()) return t;
         }
-        // fallback: admin path 读 httpOnly cookie
+        return null;
+    }
+
+    private String adminCookie(HttpServletRequest req) {
         if (isAdminPath(req.getRequestURI())) {
             if (req.getCookies() != null) {
                 for (jakarta.servlet.http.Cookie c : req.getCookies()) {

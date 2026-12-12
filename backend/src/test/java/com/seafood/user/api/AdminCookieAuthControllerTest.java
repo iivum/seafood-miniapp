@@ -1,5 +1,6 @@
 package com.seafood.user.api;
 
+import com.seafood.shared.error.DomainException;
 import com.seafood.shared.security.JwtProperties;
 import com.seafood.shared.security.JwtTokenProvider;
 import com.seafood.shared.security.Role;
@@ -7,6 +8,7 @@ import com.seafood.user.api.dto.AdminLoginRequest;
 import com.seafood.user.api.dto.TokenResponse;
 import com.seafood.user.application.AuthService;
 import com.seafood.user.application.LoginLockoutService;
+import com.seafood.user.application.LoginLockoutService.LockoutState;
 import com.seafood.user.application.TokenRevocationService;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
@@ -54,8 +56,8 @@ class AdminCookieAuthControllerTest {
         tokens = new JwtTokenProvider(p);
         tokens.init();
         // sprint-1-closure 2.4:默认 IP/account 未锁
-        when(lockout.isIpLocked(anyString())).thenReturn(false);
-        when(lockout.isAccountLocked(anyString())).thenReturn(false);
+        when(lockout.getLockoutState(anyString(), anyString()))
+                .thenReturn(new LockoutState(false, null, "NONE"));
         controller = new AdminCookieAuthController(auth, revocations, tokens, lockout);
     }
 
@@ -125,7 +127,7 @@ class AdminCookieAuthControllerTest {
 
     @Test
     void csrf_returns32HexChars() {
-        ResponseEntity<java.util.Map<String, String>> resp = controller.csrf();
+        ResponseEntity<java.util.Map<String, String>> resp = controller.csrf(new MockHttpServletRequest());
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
         String csrfToken = resp.getBody().get("csrfToken");
         assertThat(csrfToken).isNotNull();
@@ -133,15 +135,29 @@ class AdminCookieAuthControllerTest {
         assertThat(csrfToken).matches("[0-9a-f]{32}");
     }
 
-    // === sprint-1-closure 2.8:LoginLockout HTTP 形状契约 ===
-    // 2.4 已加 controller 内 `isIpLocked` 短路返 429;本组断言:
-    //   - 429 响应:Retry-After=900 头 + body code=AUTH_LOCKED + retryAfterSeconds=900
-    //   - 423 响应:body code=ACCOUNT_LOCKED + retryAfterSeconds=900
-    //   - GET /login-lock 返回 { locked, until, scope } 正确 shape
+    @Test
+    void badPasswordReturns401ThenTheFailureAtThresholdReturns429() {
+        var request = new AdminLoginRequest("admin", "wrong");
+        var http = new MockHttpServletRequest("POST", "/api/admin/auth/cookie-login");
+        http.setRemoteAddr("127.0.0.1");
+        var response = new MockHttpServletResponse();
+        var unlocked = new LockoutState(false, null, "NONE");
+        when(auth.adminLogin(request, "127.0.0.1")).thenThrow(new DomainException("用户名或密码错误"));
+        when(lockout.recordFailure("127.0.0.1", "admin")).thenReturn(false, true);
+        when(lockout.getLockoutState("127.0.0.1", "admin")).thenReturn(unlocked, unlocked,
+                new LockoutState(true, Instant.now().plusSeconds(35), "IP"));
+
+        assertThat(controller.cookieLogin(request, http, response).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        var blocked = controller.cookieLogin(request, http, response);
+        assertThat(blocked.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(Integer.parseInt(blocked.getHeaders().getFirst("Retry-After"))).isBetween(1, 35);
+        assertThat(response.getHeader(HttpHeaders.SET_COOKIE)).isNull();
+    }
 
     @Test
     void cookieLogin_ipLocked_returns429WithRetryAfter() {
-        when(lockout.isIpLocked(anyString())).thenReturn(true);
+        when(lockout.getLockoutState(anyString(), anyString()))
+                .thenReturn(new LockoutState(true, Instant.now().plusSeconds(900), "IP"));
         AdminLoginRequest req = new AdminLoginRequest("admin", "secret");
         MockHttpServletRequest httpReq = new MockHttpServletRequest("POST", "/api/admin/auth/cookie-login");
         httpReq.setRemoteAddr("10.20.30.40");
@@ -162,8 +178,8 @@ class AdminCookieAuthControllerTest {
 
     @Test
     void cookieLogin_accountLocked_returns423Shape() {
-        when(lockout.isIpLocked(anyString())).thenReturn(false);
-        when(lockout.isAccountLocked(anyString())).thenReturn(true);
+        when(lockout.getLockoutState(anyString(), anyString()))
+                .thenReturn(new LockoutState(true, Instant.now().plusSeconds(73), "ACCOUNT"));
         AdminLoginRequest req = new AdminLoginRequest("admin", "secret");
         MockHttpServletRequest httpReq = new MockHttpServletRequest("POST", "/api/admin/auth/cookie-login");
         httpReq.setRemoteAddr("10.20.30.40");
@@ -176,7 +192,8 @@ class AdminCookieAuthControllerTest {
         @SuppressWarnings("unchecked")
         java.util.Map<String, Object> body = (java.util.Map<String, Object>) resp.getBody();
         assertThat(body.get("code")).isEqualTo("ACCOUNT_LOCKED");
-        assertThat(body.get("retryAfterSeconds")).isEqualTo(900);
+        assertThat((int) body.get("retryAfterSeconds")).isBetween(1, 73);
+        assertThat(resp.getHeaders().getFirst(HttpHeaders.RETRY_AFTER)).isEqualTo(body.get("retryAfterSeconds").toString());
         verify(auth, never()).adminLogin(any(), anyString());
     }
 

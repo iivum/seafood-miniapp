@@ -1,0 +1,19 @@
+# 云端联调已有 MongoDB 副本集。单独叠加在基础配置上，不加载本机副本集配置。
+name: seafood-cloud-dev
+services:
+  mongodb:
+    profiles: ["local-only"]
+  backend:
+    container_name: ${COMPOSE_PROJECT_NAME:-seafood}-backend-cloud
+    depends_on: !reset {}
+    ports: !override
+      - "127.0.0.1:${SEAFOOD_DEV_PORT:-8080}:8080"
+    environment:
+      MONGODB_URI: ${MONGODB_URI:?Set MONGODB_URI to the isolated managed database URI}
+      SPRING_MONGODB_URI: ${MONGODB_URI:?Set MONGODB_URI to the isolated managed database URI}
+      SEAFOOD_ORDERS_TRANSACTIONS: "true"
+      ADMIN_COOKIE_SECURE: ${ADMIN_COOKIE_SECURE:-true}
+      WECHAT_ENABLED: ${WECHAT_ENABLED:-false}
+      WECHAT_APPID: ${WECHAT_APPID:-}
+      WECHAT_SECRET: ${WECHAT_SECRET:-}
+      WECHAT_PHONE_BINDING_ENABLED: ${WECHAT_PHONE_BINDING_ENABLED:-false}

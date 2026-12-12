@@ -134,7 +134,7 @@ class ProductServiceMutationGapTest {
     void updateStatus_found_appliesNewStatusAndReturnsNonNull() {
         ProductDocument d = docOf("p-1", "三文鱼", "鱼类", new BigDecimal("99.00"), 10, ProductStatus.ACTIVE);
         when(repo.findById("p-1")).thenReturn(Optional.of(d));
-        when(repo.save(any(ProductDocument.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(repo.replaceIfUnchanged(any(), any())).thenAnswer(inv -> inv.getArgument(1));
 
         Product result = service.updateStatus("p-1", ProductStatus.DISCONTINUED);
 
@@ -177,7 +177,7 @@ class ProductServiceMutationGapTest {
     @Test
     void updateSku_found_replacesByIdKeepingSortOrder() {
         stubProductWithSkus("p-1", List.of(sku(0), sku(1)));
-        when(repo.save(any(ProductDocument.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(repo.replaceIfUnchanged(any(), any())).thenAnswer(inv -> inv.getArgument(1));
 
         // 改 sku-1(非首个,保持首 SKU 99/100 满足校验),新名"新规格"
         Sku newSku = new Sku("sku-1", "新规格", Map.of(), new BigDecimal("99.00"), 100, 7);
@@ -211,7 +211,7 @@ class ProductServiceMutationGapTest {
     @Test
     void removeSku_found_removesAndReordersSortOrder() {
         stubProductWithSkus("p-1", List.of(sku(0), sku(1), sku(2)));
-        when(repo.save(any(ProductDocument.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(repo.replaceIfUnchanged(any(), any())).thenAnswer(inv -> inv.getArgument(1));
 
         Product result = service.removeSku("p-1", "sku-1");
 
@@ -272,12 +272,14 @@ class ProductServiceMutationGapTest {
     }
 
     @Test
-    void delete_existing_callsDeleteById() {
-        when(repo.existsById("p-1")).thenReturn(true);
+    void delete_existing_checksReferencesAndVersion() {
+        var previous = docOf("p-1", "三文鱼", "鱼类", new BigDecimal("99.00"), 10, ProductStatus.ACTIVE);
+        when(repo.findById("p-1")).thenReturn(Optional.of(previous));
 
         service.delete("p-1");
 
-        verify(repo).deleteById("p-1");   // 杀 L87 VoidMethodCall(删掉 deleteById 调用)
+        verify(repo).deleteIfUnused(previous);
+        verify(repo, never()).deleteById(any());
     }
 
     @Test

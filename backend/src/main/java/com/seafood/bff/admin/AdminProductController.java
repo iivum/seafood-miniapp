@@ -3,6 +3,16 @@ package com.seafood.bff.admin;
 import com.seafood.bff.admin.dto.BatchStatusRequest;
 import com.seafood.bff.admin.dto.BatchStatusResponse;
 import com.seafood.product.api.dto.ProductResponse;
+import com.seafood.product.api.dto.ProductRequest;
+import com.seafood.product.domain.ProductStatus;
+import jakarta.validation.Valid;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.web.PageableDefault;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import com.seafood.product.application.ProductService;
 import com.seafood.shared.error.NotFoundException;
 import com.seafood.shared.error.DomainException;
@@ -41,11 +51,41 @@ public class AdminProductController {
         this.products = products;
     }
 
+    @GetMapping
+    public Page<ProductResponse> list(@RequestParam(required = false) String category,
+                                      @RequestParam(required = false) ProductStatus status,
+                                      @PageableDefault(size = 20, sort = {"createdAt", "id"},
+                                              direction = Sort.Direction.DESC) Pageable pageable) {
+        return products.listAdmin(category, status, pageable);
+    }
+
+    @GetMapping("/{id}")
+    public ProductResponse get(@PathVariable String id) {
+        return products.get(id);
+    }
+
+    @PostMapping
+    public ResponseEntity<ProductResponse> create(@Valid @RequestBody ProductRequest request) {
+        var result = products.create(request);
+        return ResponseEntity.created(URI.create("/api/admin/products/" + result.id())).body(result);
+    }
+
+    @PutMapping("/{id}")
+    public ProductResponse update(@PathVariable String id, @Valid @RequestBody ProductRequest request) {
+        return products.update(id, request);
+    }
+
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> delete(@PathVariable String id) {
+        products.delete(id);
+        return ResponseEntity.noContent().build();
+    }
+
     /**
      * 路线图 3.1:复制商品 — ad-03 表格行的"复制"按钮 + 3.4 E2E「筛选 → duplicate」基础。
      *
      * <p>复制语义见 {@link ProductService#duplicate(String)}:新 id / name +" (副本)"/ stock=0 /
-     * status=ACTIVE / 新时间戳;其他字段原样复制。
+     * status=OUT_OF_STOCK / 新时间戳;其他字段原样复制。
      *
      * <p>返回 201 + Location 头指向新商品(与 create 同形,便于前端 Router 跳详情)。
      */
@@ -63,8 +103,11 @@ public class AdminProductController {
      * 同 4.15 订单导出同形;BOM 在 ProductService.exportRecentProductsAsCsv 已拼好,前端 BlobReader 直接读。
      */
     @GetMapping("/export")
-    public ResponseEntity<byte[]> export() {
-        String csv = products.exportRecentProductsAsCsv();
+    public ResponseEntity<byte[]> export(@RequestParam(required = false) String category,
+                                         @RequestParam(required = false) ProductStatus status) {
+        String csv = category == null && status == null
+                ? products.exportRecentProductsAsCsv()
+                : products.exportFilteredProductsAsCsv(category, status);
         byte[] body = csv.getBytes(StandardCharsets.UTF_8);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_TYPE, "text/csv;charset=UTF-8")

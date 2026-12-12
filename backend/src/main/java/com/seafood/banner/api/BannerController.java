@@ -24,7 +24,7 @@ import java.util.List;
  * (SecurityConfig URL 级 + @PreAuthorize 双重防护,对齐 ProductController)。
  */
 @RestController
-@RequestMapping("/api/banners")
+@RequestMapping({"/api/banners", "/api/admin/banners"})
 public class BannerController {
 
     private final BannerService banners;

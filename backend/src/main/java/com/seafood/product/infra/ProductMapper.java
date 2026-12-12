@@ -24,7 +24,7 @@ public final class ProductMapper {
                 d.getStatus(),
                 d.getSkus(),
                 d.getCreatedAt(),
-                d.getUpdatedAt());
+                d.getUpdatedAt(), d.getImageUrls());
     }
 
     public static ProductDocument toDocument(Product p) {
@@ -36,6 +36,7 @@ public final class ProductMapper {
         d.setStock(p.stock());
         d.setCategory(p.category().displayName());
         d.setImageUrl(p.imageUrl());
+        d.setImageUrls(p.imageUrls());
         d.setStatus(p.status());
         d.setSkus(p.skus() == null ? java.util.List.of() : p.skus());
         d.setOnSale(p.status() == ProductStatus.ACTIVE);

@@ -57,6 +57,8 @@ describe('RefundReviewPage', () => {
     renderWithProviders(<RefundReviewPage />, { authenticated: true });
     const approveBtn = await screen.findByRole('button', { name: /同意/ });
     await user.click(approveBtn);
+    expect(mockRefundsApi.approve).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole('button', { name: '确认同意' }));
     await waitFor(() => {
       expect(mockRefundsApi.approve).toHaveBeenCalledWith('r1');
     });
@@ -70,7 +72,7 @@ describe('RefundReviewPage', () => {
     renderWithProviders(<RefundReviewPage />, { authenticated: true });
     await user.click(await screen.findByRole('button', { name: /拒绝/ }));
     // 拒绝原因弹窗
-    const reasonInput = await screen.findByPlaceholderText(/已签收/);
+    const reasonInput = await screen.findByLabelText(/拒绝原因/);
     expect(reasonInput).toBeInTheDocument();
     // 空 reason 拒绝
     await user.click(screen.getByRole('button', { name: /确认拒绝/ }));

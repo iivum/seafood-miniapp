@@ -8,6 +8,7 @@ public record OrderStatsResponse(
         long week,
         long month,
         BigDecimal gmvToday,
-        BigDecimal avgOrderToday
+        BigDecimal avgOrderToday,
+        long awaitingShipment
 ) {
 }

@@ -3,6 +3,7 @@ package com.seafood.bff.admin;
 import com.seafood.bff.admin.dto.DashboardResponse;
 import com.seafood.bff.admin.dto.OrderDetailResponse;
 import com.seafood.order.api.dto.OrderResponse;
+import com.seafood.order.domain.SalesSummary;
 import com.seafood.order.application.OrderService;
 import com.seafood.order.domain.OrderItem;
 import com.seafood.product.api.dto.ProductResponse;
@@ -47,7 +48,7 @@ class AdminBffServiceTest {
     }
 
     private OrderResponse sampleOrder(String id, String userId, List<OrderItem> items, BigDecimal total) {
-        return new OrderResponse(id, userId, items, null, null, null, total, "PENDING", null, null, null, null,
+        return new OrderResponse(id, userId, items, null, null, null, total, "PAID", null, null, null, null,
                 Instant.parse("2026-06-03T00:00:00Z"), Instant.parse("2026-06-03T00:00:00Z"));
     }
 
@@ -146,7 +147,7 @@ class AdminBffServiceTest {
         when(productStats.lowStock(10)).thenReturn(List.of(
                 sampleProduct("p-low-1", 3),
                 sampleProduct("p-low-2", 7)));
-        when(orders.sumTotalAmountCreatedSince(any())).thenReturn(new BigDecimal("990.00"));
+        when(orders.salesSince(any())).thenReturn(new SalesSummary(2, new BigDecimal("990.00")));
         when(orders.findRecent(500)).thenReturn(List.of(
                 sampleOrder("o1", "u1", List.of(item("p1", "三文鱼", 3)), new BigDecimal("297")),
                 sampleOrder("o2", "u1", List.of(item("p1", "三文鱼", 2), item("p2", "金枪鱼", 5)),
@@ -162,6 +163,7 @@ class AdminBffServiceTest {
         DashboardResponse dash = bff.dashboard();
 
         assertThat(dash.orderStats().today()).isEqualTo(3L);
+        assertThat(dash.orderStats().avgOrderToday()).isEqualByComparingTo("495");
         assertThat(dash.orderStats().week()).isEqualTo(18L);
         assertThat(dash.orderStats().month()).isEqualTo(70L);
         assertThat(dash.productStats().total()).isEqualTo(50L);
@@ -191,7 +193,7 @@ class AdminBffServiceTest {
     @Test
     void dashboard_capsAt10() {
         when(orders.countCreatedSince(any())).thenReturn(0L);
-        when(orders.sumTotalAmountCreatedSince(any())).thenReturn(BigDecimal.ZERO);
+        when(orders.salesSince(any())).thenReturn(SalesSummary.EMPTY);
         when(productStats.stats()).thenReturn(new ProductStatsResponse(0L, 0L, 0L, Map.of()));
         when(productStats.lowStock(10)).thenReturn(List.of());
         List<OrderResponse> many = java.util.stream.IntStream.range(0, 15)
@@ -211,7 +213,7 @@ class AdminBffServiceTest {
     @Test
     void dashboard_emptyOrders_returnsEmptyTopList() {
         when(orders.countCreatedSince(any())).thenReturn(0L);
-        when(orders.sumTotalAmountCreatedSince(any())).thenReturn(BigDecimal.ZERO);
+        when(orders.salesSince(any())).thenReturn(SalesSummary.EMPTY);
         when(productStats.stats()).thenReturn(new ProductStatsResponse(0L, 0L, 0L, Map.of()));
         when(productStats.lowStock(10)).thenReturn(List.of());
         when(orders.findRecent(500)).thenReturn(List.of());
@@ -228,7 +230,7 @@ class AdminBffServiceTest {
     void dashboard_lowStock_capsAt10() {
         // 2.18:低库存返回按 stock 升序 top 10
         when(orders.countCreatedSince(any())).thenReturn(0L);
-        when(orders.sumTotalAmountCreatedSince(any())).thenReturn(BigDecimal.ZERO);
+        when(orders.salesSince(any())).thenReturn(SalesSummary.EMPTY);
         when(productStats.stats()).thenReturn(new ProductStatsResponse(0L, 0L, 0L, Map.of()));
         List<ProductResponse> many = java.util.stream.IntStream.range(0, 15)
                 .mapToObj(i -> sampleProduct("low-" + i, i + 1)) // stock 1..15

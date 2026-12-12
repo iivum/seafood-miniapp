@@ -109,3 +109,8 @@ create_doc.py
 .claude/scheduled_tasks.lock
 skills/
 skills-lock.json
+
+# 本地联调的数据库和登录凭据
+.env
+.env.*
+!.env.example

@@ -189,6 +189,7 @@
           },
           "orderIds" : {
             "items" : {
+              "minLength" : 1,
               "type" : "string"
             },
             "maxItems" : 50,
@@ -381,11 +382,22 @@
       },
       "CreateOrderRequest" : {
         "properties" : {
+          "addressId" : {
+            "type" : "string"
+          },
+          "fromCart" : {
+            "type" : "boolean"
+          },
           "items" : {
             "items" : {
               "$ref" : "#/components/schemas/CartItemRequest"
             },
             "type" : "array"
+          },
+          "remark" : {
+            "maxLength" : 50,
+            "minLength" : 0,
+            "type" : "string"
           },
           "shippingMethod" : {
             "type" : "string"
@@ -599,11 +611,27 @@
             },
             "type" : "array"
           },
+          "latestRefund" : {
+            "$ref" : "#/components/schemas/RefundResponse"
+          },
           "refundId" : {
             "type" : "string"
           },
+          "remark" : {
+            "type" : "string"
+          },
+          "shipReminderAt" : {
+            "format" : "date-time",
+            "type" : "string"
+          },
+          "shippingAddress" : {
+            "$ref" : "#/components/schemas/ShippingAddress"
+          },
           "shippingFee" : {
             "type" : "number"
+          },
+          "shippingMethod" : {
+            "type" : "string"
           },
           "status" : {
             "type" : "string"
@@ -631,6 +659,10 @@
         "properties" : {
           "avgOrderToday" : {
             "type" : "number"
+          },
+          "awaitingShipment" : {
+            "format" : "int64",
+            "type" : "integer"
           },
           "gmvToday" : {
             "type" : "number"
@@ -1009,8 +1041,21 @@
           "description" : {
             "type" : "string"
           },
+          "expectedUpdatedAt" : {
+            "format" : "date-time",
+            "type" : "string"
+          },
           "imageUrl" : {
             "type" : "string"
+          },
+          "imageUrls" : {
+            "items" : {
+              "minLength" : 1,
+              "type" : "string"
+            },
+            "maxItems" : 9,
+            "minItems" : 0,
+            "type" : "array"
           },
           "name" : {
             "minLength" : 1,
@@ -1018,6 +1063,18 @@
           },
           "price" : {
             "type" : "number"
+          },
+          "skus" : {
+            "items" : {
+              "$ref" : "#/components/schemas/SkuInput"
+            },
+            "maxItems" : 50,
+            "minItems" : 0,
+            "type" : "array"
+          },
+          "status" : {
+            "enum" : [ "ACTIVE", "OUT_OF_STOCK", "DISCONTINUED" ],
+            "type" : "string"
           },
           "stock" : {
             "format" : "int32",
@@ -1045,11 +1102,23 @@
           "imageUrl" : {
             "type" : "string"
           },
+          "imageUrls" : {
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
           "name" : {
             "type" : "string"
           },
           "price" : {
             "type" : "number"
+          },
+          "skus" : {
+            "items" : {
+              "$ref" : "#/components/schemas/Sku"
+            },
+            "type" : "array"
           },
           "status" : {
             "enum" : [ "ACTIVE", "OUT_OF_STOCK", "DISCONTINUED" ],
@@ -1154,7 +1223,13 @@
           "orderId" : {
             "type" : "string"
           },
+          "originalOrderStatus" : {
+            "type" : "string"
+          },
           "reason" : {
+            "type" : "string"
+          },
+          "rejectReason" : {
             "type" : "string"
           },
           "status" : {
@@ -1168,6 +1243,115 @@
             "type" : "string"
           }
         },
+        "type" : "object"
+      },
+      "Rejection" : {
+        "properties" : {
+          "reason" : {
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "ShipmentRequest" : {
+        "properties" : {
+          "carrier" : {
+            "maxLength" : 50,
+            "minLength" : 0,
+            "type" : "string"
+          },
+          "trackingNumber" : {
+            "maxLength" : 50,
+            "minLength" : 0,
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "ShippingAddress" : {
+        "properties" : {
+          "city" : {
+            "type" : "string"
+          },
+          "detail" : {
+            "type" : "string"
+          },
+          "district" : {
+            "type" : "string"
+          },
+          "id" : {
+            "type" : "string"
+          },
+          "name" : {
+            "type" : "string"
+          },
+          "phone" : {
+            "type" : "string"
+          },
+          "province" : {
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "Sku" : {
+        "properties" : {
+          "id" : {
+            "type" : "string"
+          },
+          "name" : {
+            "type" : "string"
+          },
+          "price" : {
+            "type" : "number"
+          },
+          "sortOrder" : {
+            "format" : "int32",
+            "type" : "integer"
+          },
+          "specs" : {
+            "additionalProperties" : {
+              "type" : "string"
+            },
+            "type" : "object"
+          },
+          "stock" : {
+            "format" : "int32",
+            "type" : "integer"
+          }
+        },
+        "type" : "object"
+      },
+      "SkuInput" : {
+        "properties" : {
+          "id" : {
+            "type" : "string"
+          },
+          "name" : {
+            "maxLength" : 100,
+            "minLength" : 0,
+            "type" : "string"
+          },
+          "price" : {
+            "type" : "number"
+          },
+          "sortOrder" : {
+            "format" : "int32",
+            "maximum" : 99,
+            "type" : "integer"
+          },
+          "specs" : {
+            "additionalProperties" : {
+              "type" : "string"
+            },
+            "type" : "object"
+          },
+          "stock" : {
+            "format" : "int32",
+            "type" : "integer"
+          }
+        },
+        "required" : [ "name", "price", "stock" ],
         "type" : "object"
       },
       "SortObject" : {
@@ -1413,7 +1597,7 @@
     },
     "/api/addresses" : {
       "get" : {
-        "operationId" : "list_3",
+        "operationId" : "list_5",
         "responses" : {
           "200" : {
             "content" : {
@@ -1490,7 +1674,7 @@
         "tags" : [ "address-controller" ]
       },
       "get" : {
-        "operationId" : "get_2",
+        "operationId" : "get_4",
         "parameters" : [ {
           "in" : "path",
           "name" : "addressId",
@@ -1514,7 +1698,7 @@
         "tags" : [ "address-controller" ]
       },
       "put" : {
-        "operationId" : "update_2",
+        "operationId" : "update_4",
         "parameters" : [ {
           "in" : "path",
           "name" : "addressId",
@@ -1730,6 +1914,172 @@
         "tags" : [ "admin-auth-controller" ]
       }
     },
+    "/api/admin/auth/session" : {
+      "get" : {
+        "operationId" : "session",
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "additionalProperties" : {
+                    "type" : "string"
+                  },
+                  "type" : "object"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "tags" : [ "admin-cookie-auth-controller" ]
+      }
+    },
+    "/api/admin/banners" : {
+      "get" : {
+        "operationId" : "list_3",
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "items" : {
+                    "$ref" : "#/components/schemas/BannerResponse"
+                  },
+                  "type" : "array"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "tags" : [ "banner-controller" ]
+      },
+      "post" : {
+        "operationId" : "create_3",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/BannerRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/BannerResponse"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "tags" : [ "banner-controller" ]
+      }
+    },
+    "/api/admin/banners/all" : {
+      "get" : {
+        "operationId" : "listAll_1",
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "items" : {
+                    "$ref" : "#/components/schemas/BannerResponse"
+                  },
+                  "type" : "array"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "tags" : [ "banner-controller" ]
+      }
+    },
+    "/api/admin/banners/{id}" : {
+      "delete" : {
+        "operationId" : "delete_3",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK"
+          }
+        },
+        "tags" : [ "banner-controller" ]
+      },
+      "get" : {
+        "operationId" : "get_3",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/BannerResponse"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "tags" : [ "banner-controller" ]
+      },
+      "put" : {
+        "operationId" : "update_3",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/BannerRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/BannerResponse"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "tags" : [ "banner-controller" ]
+      }
+    },
     "/api/admin/dashboard" : {
       "get" : {
         "operationId" : "dashboard",
@@ -1860,6 +2210,46 @@
         "tags" : [ "admin-feature-flag-controller" ]
       }
     },
+    "/api/admin/orders" : {
+      "get" : {
+        "operationId" : "list_9",
+        "parameters" : [ {
+          "in" : "query",
+          "name" : "status",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "in" : "query",
+          "name" : "orderId",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "in" : "query",
+          "name" : "pageable",
+          "required" : true,
+          "schema" : {
+            "$ref" : "#/components/schemas/Pageable"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PageOrderResponse"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "tags" : [ "admin-order-controller" ]
+      }
+    },
     "/api/admin/orders/batch-ship" : {
       "post" : {
         "operationId" : "batchShip",
@@ -1891,12 +2281,53 @@
     "/api/admin/orders/export" : {
       "get" : {
         "operationId" : "exportCsv",
+        "parameters" : [ {
+          "in" : "query",
+          "name" : "status",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "in" : "query",
+          "name" : "orderId",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
         "responses" : {
           "200" : {
             "content" : {
               "*/*" : {
                 "schema" : {
                   "type" : "string"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "tags" : [ "admin-order-controller" ]
+      }
+    },
+    "/api/admin/orders/{id}/cancel" : {
+      "post" : {
+        "operationId" : "cancel_1",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/OrderResponse"
                 }
               }
             },
@@ -1958,6 +2389,144 @@
         "tags" : [ "admin-order-controller" ]
       }
     },
+    "/api/admin/orders/{id}/ship" : {
+      "post" : {
+        "operationId" : "ship_1",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/ShipmentRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/OrderResponse"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "tags" : [ "admin-order-controller" ]
+      }
+    },
+    "/api/admin/orders/{id}/tracking" : {
+      "post" : {
+        "operationId" : "addTracking",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/ShipmentRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/OrderResponse"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "tags" : [ "admin-order-controller" ]
+      }
+    },
+    "/api/admin/products" : {
+      "get" : {
+        "operationId" : "list_2",
+        "parameters" : [ {
+          "in" : "query",
+          "name" : "category",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "in" : "query",
+          "name" : "status",
+          "required" : false,
+          "schema" : {
+            "enum" : [ "ACTIVE", "OUT_OF_STOCK", "DISCONTINUED" ],
+            "type" : "string"
+          }
+        }, {
+          "in" : "query",
+          "name" : "pageable",
+          "required" : true,
+          "schema" : {
+            "$ref" : "#/components/schemas/Pageable"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PageProductResponse"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "tags" : [ "admin-product-controller" ]
+      },
+      "post" : {
+        "operationId" : "create_2",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/ProductRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProductResponse"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "tags" : [ "admin-product-controller" ]
+      }
+    },
     "/api/admin/products/batch-status" : {
       "post" : {
         "operationId" : "batchStatus",
@@ -1989,6 +2558,22 @@
     "/api/admin/products/export" : {
       "get" : {
         "operationId" : "export",
+        "parameters" : [ {
+          "in" : "query",
+          "name" : "category",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "in" : "query",
+          "name" : "status",
+          "required" : false,
+          "schema" : {
+            "enum" : [ "ACTIVE", "OUT_OF_STOCK", "DISCONTINUED" ],
+            "type" : "string"
+          }
+        } ],
         "responses" : {
           "200" : {
             "content" : {
@@ -2023,6 +2608,83 @@
         "tags" : [ "admin-bff-controller" ]
       }
     },
+    "/api/admin/products/{id}" : {
+      "delete" : {
+        "operationId" : "delete_1",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK"
+          }
+        },
+        "tags" : [ "admin-product-controller" ]
+      },
+      "get" : {
+        "operationId" : "get_1",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProductResponse"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "tags" : [ "admin-product-controller" ]
+      },
+      "put" : {
+        "operationId" : "update_1",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/ProductRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProductResponse"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "tags" : [ "admin-product-controller" ]
+      }
+    },
     "/api/admin/products/{id}/duplicate" : {
       "post" : {
         "operationId" : "duplicate",
@@ -2055,6 +2717,13 @@
         "parameters" : [ {
           "in" : "query",
           "name" : "status",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "in" : "query",
+          "name" : "orderId",
           "required" : false,
           "schema" : {
             "type" : "string"
@@ -2126,6 +2795,15 @@
             "type" : "string"
           }
         } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/Rejection"
+              }
+            }
+          }
+        },
         "responses" : {
           "200" : {
             "content" : {
@@ -2259,7 +2937,7 @@
     },
     "/api/banners" : {
       "get" : {
-        "operationId" : "list_2",
+        "operationId" : "list_4",
         "responses" : {
           "200" : {
             "content" : {
@@ -2278,7 +2956,7 @@
         "tags" : [ "banner-controller" ]
       },
       "post" : {
-        "operationId" : "create_2",
+        "operationId" : "create_4",
         "requestBody" : {
           "content" : {
             "application/json" : {
@@ -2327,7 +3005,7 @@
     },
     "/api/banners/{id}" : {
       "delete" : {
-        "operationId" : "delete_1",
+        "operationId" : "delete_2",
         "parameters" : [ {
           "in" : "path",
           "name" : "id",
@@ -2344,7 +3022,7 @@
         "tags" : [ "banner-controller" ]
       },
       "get" : {
-        "operationId" : "get_1",
+        "operationId" : "get_2",
         "parameters" : [ {
           "in" : "path",
           "name" : "id",
@@ -2368,7 +3046,7 @@
         "tags" : [ "banner-controller" ]
       },
       "put" : {
-        "operationId" : "update_1",
+        "operationId" : "update_2",
         "parameters" : [ {
           "in" : "path",
           "name" : "id",
@@ -2413,7 +3091,7 @@
         "tags" : [ "cart-controller" ]
       },
       "get" : {
-        "operationId" : "get_5",
+        "operationId" : "get_7",
         "responses" : {
           "200" : {
             "content" : {
@@ -2543,7 +3221,7 @@
     },
     "/api/favorites" : {
       "get" : {
-        "operationId" : "list_6",
+        "operationId" : "list_8",
         "responses" : {
           "200" : {
             "content" : {
@@ -2699,7 +3377,7 @@
     },
     "/api/orders/{id}" : {
       "get" : {
-        "operationId" : "get_4",
+        "operationId" : "get_6",
         "parameters" : [ {
           "in" : "path",
           "name" : "id",
@@ -2946,7 +3624,7 @@
     },
     "/api/product-views" : {
       "get" : {
-        "operationId" : "list_5",
+        "operationId" : "list_7",
         "responses" : {
           "200" : {
             "content" : {
@@ -3148,7 +3826,7 @@
     },
     "/api/users" : {
       "get" : {
-        "operationId" : "list_4",
+        "operationId" : "list_6",
         "parameters" : [ {
           "in" : "query",
           "name" : "pageable",
@@ -3216,11 +3894,37 @@
           }
         },
         "tags" : [ "user-phone-controller" ]
+      },
+      "post" : {
+        "operationId" : "bindPhoneFromMiniProgram",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/PhoneBindRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/UserResponse"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "tags" : [ "user-phone-controller" ]
       }
     },
     "/api/users/{userId}" : {
       "get" : {
-        "operationId" : "get_3",
+        "operationId" : "get_5",
         "parameters" : [ {
           "in" : "path",
           "name" : "userId",

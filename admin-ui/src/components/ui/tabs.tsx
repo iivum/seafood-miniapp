@@ -9,14 +9,6 @@ export interface TabsProps {
   children: React.ReactNode;
 }
 
-/**
- * 路线图 4.16 ad-05:状态 tabs(全部 / 待支付 / 已付款 / …)。
- * 简化的 controlled / uncontrolled tabs:不引 @radix-ui/react-tabs 包,
- * 直接 controlled value + 回调,符合本组件单一使用场景。
- *
- * <p>设计取舍:Radix Tabs 包内有 keyboard navigation / focus management 行为
- * 4.16 不需要(本组件仅 client 端过滤列表,无表单交互),不引可省 ~25KB gz。
- */
 export function Tabs({ value: controlledValue, defaultValue, onValueChange, className, children }: TabsProps) {
   // uncontrolled 模式不展开,本组件只做 controlled(订单列表页明确持有 statusTab state)
   const value = controlledValue;
@@ -67,8 +59,8 @@ export function TabsTrigger({ value, className, children }: TabsTriggerProps) {
         'inline-flex h-8 items-center justify-center whitespace-nowrap rounded px-3 text-sm font-medium transition-colors',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
         active
-          ? 'bg-soft text-fg shadow-sm'
-          : 'text-muted hover:text-fg',
+          ? 'bg-accent-soft text-fg shadow-sm'
+          : 'text-muted hover:bg-bg hover:text-fg',
         className
       )}
     >

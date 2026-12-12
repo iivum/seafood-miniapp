@@ -23,7 +23,7 @@ vi.mock('./api', () => ({
   },
 }));
 
-const mockOrdersApi = (await import('./api' as any)).ordersApi as unknown as {
+const mockOrdersApi = (await import('./api')).ordersApi as unknown as {
   detail: ReturnType<typeof vi.fn>;
   ship: ReturnType<typeof vi.fn>;
 };
@@ -85,6 +85,8 @@ describe('OrderDetailPage 4.5 E2E 契约', () => {
     renderDetail();
     const shipBtn = await screen.findByRole('button', { name: /发货/ });
     await user.click(shipBtn);
+    expect(mockOrdersApi.ship).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole('button', { name: '确认发货' }));
     await waitFor(() => {
       expect(mockOrdersApi.ship).toHaveBeenCalledWith('o1');
     });

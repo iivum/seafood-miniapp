@@ -84,7 +84,7 @@ class OrderServiceSliceTest {
     void batchShip_partialFailure_reportsCounts() {
         when(orderRepository.findById("o-1")).thenReturn(Optional.of(docWithStatus("o-1", "PAID")));
         when(orderRepository.findById("o-missing")).thenReturn(Optional.empty());
-        when(orderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(orderRepository.shipIfUntracked(anyString(), anyString(), any(), any())).thenReturn(1L);
 
         BatchShipResponse resp = orderService.batchShip(List.of("o-1", "o-missing"), "SF", "TRK");
 
@@ -96,13 +96,10 @@ class OrderServiceSliceTest {
 
     @Test
     void batchShip_carrierAndTrackingMustBothBeSetOrBothEmpty() {
-        // carrier set but trackingNumber null — should record a (global) failure
-        when(orderRepository.findById("o-1")).thenReturn(Optional.of(docWithStatus("o-1", "PAID")));
-        when(orderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
-
-        BatchShipResponse resp = orderService.batchShip(List.of("o-1"), "SF", null);
-
-        assertThat(resp.failed()).anyMatch(f -> "（global）".equals(f.orderId()) || "(global)".equals(f.orderId()));
+        assertThatThrownBy(() -> orderService.batchShip(List.of("o-1"), "SF", null))
+                .isInstanceOf(com.seafood.shared.error.DomainException.class)
+                .hasMessageContaining("物流单号");
+        org.mockito.Mockito.verifyNoInteractions(orderRepository);
     }
 
     @Test

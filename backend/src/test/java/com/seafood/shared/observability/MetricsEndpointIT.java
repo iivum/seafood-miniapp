@@ -1,6 +1,7 @@
 package com.seafood.shared.observability;
 
 import com.mongodb.client.MongoClient;
+import com.seafood.testsupport.MongoIntegrationTest;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,6 +16,8 @@ import org.springframework.context.annotation.Import;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -44,8 +47,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 链 / Tomcat / 路由分发都真实生效。
  *
  * <p>架构说明:用最小 {@code @SpringBootConfiguration} + {@code @EnableAutoConfiguration}
- * (不引入 SecurityConfig / Mongo / 业务模块),避开鉴权与数据库依赖,只关心 actuator
- * + 业务路由的端口分发。{@code @LocalServerPort} + {@code @LocalManagementPort} 由
+ * 只引入测试副本集，验证健康检查与真实驱动指标，不依赖宿主机的 MongoDB。
+ * {@code @LocalServerPort} + {@code @LocalManagementPort} 由
  * Spring Boot Test 在 RANDOM_PORT 模式下自动注入。
  */
 @Tag("native")
@@ -58,7 +61,12 @@ import static org.assertj.core.api.Assertions.assertThat;
                 "management.server.port=0",
                 "management.server.address=127.0.0.1"
         })
-class MetricsEndpointIT {
+class MetricsEndpointIT extends MongoIntegrationTest {
+
+    @DynamicPropertySource
+    static void mongoProperties(DynamicPropertyRegistry registry) {
+        registry.add("spring.mongodb.uri", MONGO::getReplicaSetUrl);
+    }
 
     @LocalServerPort
     private int serverPort;
@@ -192,7 +200,7 @@ class MetricsEndpointIT {
     /**
      * 最小 Spring 上下文:只挂 1 个 {@code /api/products} stub 路由用于触发
      * http_server_requests 指标 + Actuator(由 {@code @EnableAutoConfiguration}
-     * 拉起),不引入 SecurityConfig / Mongo / 业务模块,减少装配噪声。
+     * 拉起),不引入生产 SecurityConfig 和业务模块。
      */
     @SpringBootConfiguration
     @EnableAutoConfiguration

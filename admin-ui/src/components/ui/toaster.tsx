@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { create } from 'zustand';
+import { useLocation } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 
 type ToastVariant = 'default' | 'success' | 'error' | 'warning';
@@ -8,19 +9,20 @@ interface Toast {
   id: string;
   message: string;
   variant: ToastVariant;
+  locationKey: string;
 }
 
 interface ToastStore {
   toasts: Toast[];
-  push: (message: string, variant?: ToastVariant) => void;
+  push: (locationKey: string, message: string, variant?: ToastVariant) => void;
   dismiss: (id: string) => void;
 }
 
 export const useToastStore = create<ToastStore>((set) => ({
   toasts: [],
-  push: (message, variant = 'default') => {
+  push: (locationKey, message, variant = 'default') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    set((s) => ({ toasts: [...s.toasts, { id, message, variant }] }));
+    set((s) => ({ toasts: [...s.toasts, { id, locationKey, message, variant }] }));
     setTimeout(() => {
       set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
     }, 4000);
@@ -37,24 +39,27 @@ const variantClasses: Record<ToastVariant, string> = {
 
 /** Convenience hook for components — `toast.success(msg)`, `toast.error(msg)`. */
 export function useToast() {
+  const { key } = useLocation();
   const push = useToastStore((s) => s.push);
   return React.useMemo(
     () => ({
-      show: (msg: string, variant?: ToastVariant) => push(msg, variant),
-      success: (msg: string) => push(msg, 'success'),
-      error: (msg: string) => push(msg, 'error'),
-      warning: (msg: string) => push(msg, 'warning'),
+      show: (msg: string, variant?: ToastVariant) => push(key, msg, variant),
+      success: (msg: string) => push(key, msg, 'success'),
+      error: (msg: string) => push(key, msg, 'error'),
+      warning: (msg: string) => push(key, msg, 'warning'),
     }),
-    [push],
+    [push, key],
   );
 }
 
+/** 操作完成时用户可能已切换订单，提示只在触发操作的页面显示。 */
 export function Toaster() {
+  const { key } = useLocation();
   const toasts = useToastStore((s) => s.toasts);
   const dismiss = useToastStore((s) => s.dismiss);
   return (
-    <div className="fixed bottom-4 right-4 z-toast flex flex-col gap-2" role="status" aria-live="polite">
-      {toasts.map((t) => (
+    <div className="fixed bottom-4 right-4 z-toast flex max-w-[calc(100vw-2rem)] flex-col gap-2 break-words" role="status" aria-live="polite">
+      {toasts.filter((t) => t.locationKey === key).map((t) => (
         <button
           key={t.id}
           type="button"

@@ -5,6 +5,7 @@
  * 但 baseURL='/api' + 同上 URL mismatch。改用 vi.mock factory 模式。
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import userEvent from '@testing-library/user-event';
 import { screen, waitFor } from '@testing-library/react';
 import { renderWithProviders } from '@/test/test-utils';
 import RefundReviewPage from './RefundReviewPage';
@@ -18,7 +19,7 @@ vi.mock('./api', () => ({
   },
 }));
 
-const mockRefundsApi = (await import('./api' as any)).refundsApi as unknown as {
+const mockRefundsApi = (await import('./api')).refundsApi as unknown as {
   list: ReturnType<typeof vi.fn>;
   approve: ReturnType<typeof vi.fn>;
   reject: ReturnType<typeof vi.fn>;
@@ -55,9 +56,13 @@ describe('RefundReviewPage 4.12 E2E 契约', () => {
     renderWithProviders(<RefundReviewPage />, { authenticated: true });
     expect(await screen.findByText('r1')).toBeInTheDocument();
     const btn = screen.getByRole('button', { name: /同意/ });
-    btn.click();
+    const user = userEvent.setup();
+    await user.click(btn);
+    await user.click(await screen.findByRole('button', { name: '确认同意' }));
     await waitFor(() => {
       expect(mockRefundsApi.approve).toHaveBeenCalledWith('r1');
+      expect(mockRefundsApi.list).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
   });
 });

@@ -1,6 +1,13 @@
 package com.seafood.bff.admin;
 
 import com.seafood.bff.admin.dto.BatchShipRequest;
+import com.seafood.bff.admin.dto.ShipmentRequest;
+import com.seafood.order.api.dto.OrderResponse;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.web.PageableDefault;
+import org.springframework.web.bind.annotation.RequestParam;
 import com.seafood.bff.admin.dto.BatchShipResponse;
 import com.seafood.order.application.OrderService;
 import jakarta.validation.Valid;
@@ -32,9 +39,33 @@ public class AdminOrderController {
         this.orders = orders;
     }
 
+    @GetMapping
+    public Page<OrderResponse> list(
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String orderId,
+            @PageableDefault(size = 20, sort = {"createdAt", "id"}, direction = Sort.Direction.DESC) Pageable pageable) {
+        return orders.listForAdmin(status, orderId, pageable);
+    }
+
+    @PostMapping("/{id}/ship")
+    public OrderResponse ship(@PathVariable String id,
+                              @Valid @RequestBody(required = false) ShipmentRequest request) {
+        return request == null ? orders.ship(id) : orders.ship(id, request.carrier(), request.trackingNumber());
+    }
+
+    @PostMapping("/{id}/tracking")
+    public OrderResponse addTracking(@PathVariable String id, @Valid @RequestBody ShipmentRequest request) {
+        return orders.addTracking(id, request.carrier(), request.trackingNumber());
+    }
+
+    @PostMapping("/{id}/cancel")
+    public OrderResponse cancel(@PathVariable String id) {
+        return orders.cancel(id, "admin");
+    }
+
     /**
      * 路线图 4.13:批量发货。{@code orderIds} 1..50 个;{@code carrier} / {@code trackingNumber}
-     * 可选(同时填或同时留空 — 半填报"global"失败项),不填时只把状态 PAID → SHIPPED。
+     * 可选(同时填或同时留空 — 半填拒绝整批),不填时只把状态 PAID → SHIPPED。
      *
      * <p>返回 200(注意:即便有单失败也返 200 — 4.13 设计就是 partial success;UI 看
      * successCount / failedCount 决定弹哪种 toast)。HTTP 200 + 业务结果的双层
@@ -49,9 +80,7 @@ public class AdminOrderController {
     /**
      * 路线图 4.15:导出订单 CSV(ad-05 订单列表「导出」按钮)。
      *
-     * <p>策略:复用 {@link OrderService#findRecent(int)} 取最近 500 单(单仓单 seller
-     * 阶段够用,生产应换 Mongo aggregation pipeline — 留 TODO,与 findRecent 注释
-     * 同步)。500 条数据走内存拼 String 即可,无需 StreamingResponseBody。
+     * <p>先按当前状态和订单号筛选，再导出最近 500 单，不导出收件人和备注。
      *
      * <p>格式:UTF-8 BOM + RFC 4180 CSV(逗号分隔 + 双引号转义包含逗号/引号/换行的
      * 字段)。Excel 打开 UTF-8 BOM 自动识别中文不乱码;Linux 工具(cat / less)看
@@ -62,8 +91,11 @@ public class AdminOrderController {
      * 密度低,Excel 也难展示嵌套结构)— ad-06 详情页看。
      */
     @GetMapping("/export")
-    public ResponseEntity<String> exportCsv() {
-        String csv = orders.exportRecentOrdersAsCsv(500);
+    public ResponseEntity<String> exportCsv(@RequestParam(required = false) String status,
+                                            @RequestParam(required = false) String orderId) {
+        String csv = status == null && orderId == null
+                ? orders.exportRecentOrdersAsCsv(500)
+                : orders.exportFilteredOrdersAsCsv(status, orderId, 500);
         String filename = "orders-" + java.time.LocalDate.now() + ".csv";
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION,

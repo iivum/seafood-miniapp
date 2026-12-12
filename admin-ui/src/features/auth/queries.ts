@@ -3,11 +3,12 @@ import { useAuthStore } from './store';
 import type { AdminLoginRequest, ApiError } from '@/types/api';
 import { AxiosError } from 'axios';
 
-interface LoginError extends Error {
+export interface LoginError extends Error {
   code?: string;
   fieldErrors?: Record<string, string>;
   /** sprint-1-closure 8.2/8.3 修复: 透传 HTTP 状态码,让 LoginPage 区分 401/423/429 */
   status?: number;
+  retryAfterSeconds?: number;
 }
 
 function toLoginError(err: unknown): LoginError {
@@ -17,6 +18,8 @@ function toLoginError(err: unknown): LoginError {
     wrapped.code = apiError?.code;
     wrapped.fieldErrors = apiError?.fieldErrors;
     wrapped.status = err.response?.status;
+    const retryAfter = Number(apiError?.retryAfterSeconds ?? err.response?.headers?.['retry-after']);
+    if (Number.isFinite(retryAfter) && retryAfter > 0) wrapped.retryAfterSeconds = Math.ceil(retryAfter);
     return wrapped;
   }
   if (err instanceof Error) {

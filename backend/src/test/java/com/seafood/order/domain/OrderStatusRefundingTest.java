@@ -18,11 +18,11 @@ class OrderStatusRefundingTest {
 
     @Test
     void refundingAllowsOutgoingTransitionsPer47And48() {
-        // 4.7: REFUNDING 只出到 REFUNDED(admin 同意)或 COMPLETED(admin 拒绝回退)
+        // 4.7: REFUNDING 可到 REFUNDED 或申请前的履约状态
         OrderStatus r = new OrderStatus.Refunding();
         assertThat(r.canTransitionTo(new OrderStatus.Pending())).isFalse();
-        assertThat(r.canTransitionTo(new OrderStatus.Paid())).isFalse();
-        assertThat(r.canTransitionTo(new OrderStatus.Shipped())).isFalse();
+        assertThat(r.canTransitionTo(new OrderStatus.Paid())).isTrue();
+        assertThat(r.canTransitionTo(new OrderStatus.Shipped())).isTrue();
         assertThat(r.canTransitionTo(new OrderStatus.Cancelled())).isFalse();
         // 4.8 允许的出转换
         assertThat(r.canTransitionTo(new OrderStatus.Refunded())).isTrue();

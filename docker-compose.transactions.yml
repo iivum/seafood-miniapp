@@ -1,0 +1,45 @@
+# 云端联调 / 本地开发用单节点副本集，非高可用集群。使用方法见 docs/operations/order-transactions.md。
+name: seafood-tx-dev
+
+# 即使用了同一个项目名，初始化副本集时也不能改写原单机库或混用两个环境的图片。
+volumes:
+  mongodb_rs_data:
+  seafood_rs_uploads:
+
+services:
+  mongodb:
+    container_name: ${COMPOSE_PROJECT_NAME:-seafood}-mongodb-rs
+    volumes:
+      - mongodb_rs_data:/data/db
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    healthcheck:
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --host
+        - 127.0.0.1
+        - --eval
+        - |
+          let state;
+          try { state = db.adminCommand({replSetGetStatus: 1}); }
+          catch (err) { state = err; }
+          if (state.code === 94) {
+            rs.initiate({_id: "rs0", members: [{_id: 0, host: "mongodb:27017"}]});
+            quit(1);
+          }
+          quit(state.set === "rs0" && state.myState === 1 ? 0 : 1);
+      interval: 5s
+      timeout: 10s
+      retries: 18
+      start_period: 20s
+  backend:
+    container_name: ${COMPOSE_PROJECT_NAME:-seafood}-backend-rs
+    ports: !override
+      - "127.0.0.1:${SEAFOOD_DEV_PORT:-8080}:8080"
+    volumes:
+      - seafood_rs_uploads:/app/var/seafood/uploads
+    environment:
+      MONGODB_URI: mongodb://mongodb:27017/seafood?replicaSet=rs0
+      SPRING_MONGODB_URI: mongodb://mongodb:27017/seafood?replicaSet=rs0
+      SEAFOOD_ORDERS_TRANSACTIONS: "true"

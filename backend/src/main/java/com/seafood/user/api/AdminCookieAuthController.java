@@ -1,6 +1,10 @@
 package com.seafood.user.api;
 
 import com.seafood.shared.security.JwtTokenProvider;
+import com.seafood.shared.security.AdminCsrf;
+import com.seafood.shared.security.UserPrincipal;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.access.prepost.PreAuthorize;
 import com.seafood.user.api.dto.AdminLoginRequest;
 import com.seafood.user.api.dto.TokenResponse;
 import com.seafood.user.application.AuthService;
@@ -27,22 +31,7 @@ import java.time.Instant;
 import java.util.HexFormat;
 import java.util.Map;
 
-/**
- * Admin UI cookie-based 鉴权(路线图 2.12,specs/auth §Admin cookie-based authentication)。
- *
- * <p>三端点(全部独立签名密钥 {@code JWT_ADMIN_SECRET}):
- * <ul>
- *   <li>{@code POST /api/admin/auth/cookie-login} — 设 httpOnly cookie + 返 csrf token(204)</li>
- *   <li>{@code POST /api/admin/auth/logout} — 清 cookie + revoke 当前 jti(204)</li>
- *   <li>{@code GET  /api/admin/auth/csrf} — 返 csrf token(200,JSON)</li>
- * </ul>
- *
- * <p>Cookie 配置(决策 2):httpOnly + Secure(可关) + SameSite=Lax + Path=/ + Max-Age=900。
- * 系统 MUST NOT 接受 {@code Authorization: Bearer ...} 头部 — 仅 cookie;
- * 由 {@link com.seafood.shared.security.JwtAuthenticationFilter} 在 cookie 缺失时
- * 走 fallback 读 {@code Authorization}(Sprint 1 后会让 mp 路径走 fallback 而 admin 路径被
- * SecurityConfig 强制仅 cookie,本期暂保留 fallback 路径以兼容现有 admin 端点)。
- */
+/** 管理界面使用短期 HttpOnly 会话。脚本只获取账户摘要和请求校验值。 */
 @RestController
 @RequestMapping("/api/admin/auth")
 public class AdminCookieAuthController {
@@ -60,11 +49,7 @@ public class AdminCookieAuthController {
     @Value("${admin.cookie.secure:false}")
     private boolean cookieSecure;
 
-    /**
-     * sprint-1-closure 验证发现:dev 下 admin-ui (5173) 与 backend (8080) 端口不同,
-     * Set-Cookie 默认绑在 8080,浏览器访问 5173 不带 cookie → 403。
-     * 修:可配 cookie Domain,dev 设 "localhost" 让两端口共享;prod 留空(按请求 host 绑)。
-     */
+    // 默认只绑定当前主机。开发服务器通过同源代理访问后台接口。
     @Value("${admin.cookie.domain:}")
     private String cookieDomain;
 
@@ -78,70 +63,54 @@ public class AdminCookieAuthController {
         this.lockout = lockout;
     }
 
+    @Value("${admin.bootstrap.username:admin}")
+    private String adminUsername;
+
+    @GetMapping("/session")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<Map<String, String>> session(@AuthenticationPrincipal UserPrincipal principal) {
+        String username = "admin-bootstrap".equals(principal.getId()) ? adminUsername : principal.getId();
+        return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+                .body(Map.of("username", username, "role", principal.getRole().name()));
+    }
+
     // ----- POST /api/admin/auth/cookie-login -----
 
-    /**
-     * 登录并下发 httpOnly cookie。
-     * <ul>
-     *   <li>成功 → 204 No Content,响应头 {@code Set-Cookie: seafood_admin_token=...; HttpOnly; ...}</li>
-     *   <li>失败 → {@code AuthService.adminLogin} 抛 {@code DomainException} /
-     *       {@code AccountLockedException},由 {@code GlobalExceptionHandler} 翻译为 401/423</li>
-     * </ul>
-     * CSRF token 不放在 204 body(规范要求 body 为空),改由首次加载 dashboard 前
-     * 调 {@code GET /api/admin/auth/csrf} 获取(详见 2.15 admin-ui 拦截器)。
-     */
+    /** 成功返回 204 并设置 HttpOnly Cookie，前端随后读取会话摘要。 */
     @PostMapping("/cookie-login")
     public ResponseEntity<?> cookieLogin(@Valid @RequestBody AdminLoginRequest req,
-                                            HttpServletRequest httpReq,
-                                            HttpServletResponse httpRes) {
+                                          HttpServletRequest httpReq,
+                                          HttpServletResponse httpRes) {
         String ip = httpReq.getRemoteAddr();
-
-        // sprint-1-closure 2.4:IP 锁先于账户锁(防 admin 拿同一个错误密码扫 100 个账号)
-        if (lockout.isIpLocked(ip)) {
-            return ResponseEntity.status(429)
-                    .header("Retry-After", "900")
-                    .body(Map.of(
-                            "code", "AUTH_LOCKED",
-                            "message", "登录尝试次数过多,请 15 分钟后再试",
-                            "retryAfterSeconds", 900));
-        }
-        if (lockout.isAccountLocked(req.username())) {
-            return ResponseEntity.status(423)
-                    .body(Map.of(
-                            "code", "ACCOUNT_LOCKED",
-                            "message", "账户已被锁定,请 15 分钟后再试",
-                            "retryAfterSeconds", 900));
-        }
+        var state = lockout.getLockoutState(ip, req.username());
+        if (state.locked()) return lockedResponse(state);
 
         try {
-            // 复用 AuthService.adminLogin 的凭据校验 + access/refresh 签发
             TokenResponse body = auth.adminLogin(req, ip);
             lockout.recordSuccess(ip, req.username());
             writeAdminCookie(httpRes, body.accessToken());
             return ResponseEntity.noContent().build();
-        } catch (com.seafood.shared.error.DomainException e) {
-            // 业务失败 → 记一次失败;若本次失败触发 lock,直接返 423/429
-            // 避免下轮 request 的"先 isXLocked 后 recordFailure"read-after-write
-            // 竞态(否则第 4 次失败仍走 catch DomainException 路径 → 409)
+        } catch (com.seafood.shared.error.DomainException invalidCredentials) {
             if (lockout.recordFailure(ip, req.username())) {
-                if (lockout.isIpLocked(ip)) {
-                    return ResponseEntity.status(429)
-                            .header("Retry-After", "900")
-                            .body(Map.of(
-                                    "code", "AUTH_LOCKED",
-                                    "message", "登录尝试次数过多,请 15 分钟后再试",
-                                    "retryAfterSeconds", 900));
-                }
-                if (lockout.isAccountLocked(req.username())) {
-                    return ResponseEntity.status(423)
-                            .body(Map.of(
-                                    "code", "ACCOUNT_LOCKED",
-                                    "message", "账户已被锁定,请 15 分钟后再试",
-                                    "retryAfterSeconds", 900));
-                }
+                var updated = lockout.getLockoutState(ip, req.username());
+                if (updated.locked()) return lockedResponse(updated);
             }
-            throw e;  // GlobalExceptionHandler 翻译 401/AccountLockedException
+            return ResponseEntity.status(401)
+                    .body(Map.of("code", "INVALID_CREDENTIALS", "message", "用户名或密码错误"));
         }
+    }
+
+    private ResponseEntity<?> lockedResponse(LoginLockoutService.LockoutState state) {
+        // 已经经过的等待时间不能在刷新或换浏览器后重新计入。
+        boolean ipLocked = "IP".equals(state.scope());
+        int seconds = state.until() == null ? 1
+                : Math.max(1, (int) Math.ceil((state.until().toEpochMilli() - Instant.now().toEpochMilli()) / 1000.0));
+        return ResponseEntity.status(ipLocked ? 429 : 423)
+                .header(HttpHeaders.RETRY_AFTER, String.valueOf(seconds))
+                .body(Map.of(
+                        "code", ipLocked ? "AUTH_LOCKED" : "ACCOUNT_LOCKED",
+                        "message", ipLocked ? "登录尝试次数过多，请稍后重试" : "账户已被锁定，请稍后重试",
+                        "retryAfterSeconds", seconds));
     }
 
     /**
@@ -187,17 +156,19 @@ public class AdminCookieAuthController {
 
     // ----- GET /api/admin/auth/csrf -----
 
-    /**
-     * 返 CSRF token 字符串(16 字节随机 hex),与当前会话 cookie 隐式绑定
-     * (无状态,验证时由 {@code CsrfFilter} 校验 header 与 cookie/cookie-jti 哈希一致)。
-     * <p>本期实现极简:返回新 token,无 server-side 存储,后续 2.13 升级为 HMAC(cookie-jti) 派生。
-     */
     @GetMapping("/csrf")
-    public ResponseEntity<Map<String, String>> csrf() {
-        byte[] bytes = new byte[16];
-        RNG.nextBytes(bytes);
-        String token = HexFormat.of().formatHex(bytes);
-        return ResponseEntity.ok(Map.of("csrfToken", token));
+    public ResponseEntity<Map<String, String>> csrf(HttpServletRequest request) {
+        String session = readAdminCookie(request);
+        String token;
+        if (session == null) {
+            byte[] bytes = new byte[16];
+            RNG.nextBytes(bytes);
+            token = HexFormat.of().formatHex(bytes);
+        } else {
+            token = AdminCsrf.forSession(session);
+        }
+        return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+                .body(Map.of("csrfToken", token));
     }
 
     // ----- helpers -----

@@ -1,8 +1,13 @@
 package com.seafood.order.application;
 
 import com.seafood.order.api.dto.CartItemRequest;
+import com.seafood.order.api.dto.CreateOrderRequest;
+import com.seafood.order.domain.ShippingAddress;
+import com.seafood.shared.security.UserPrincipal;
+import com.seafood.user.application.UserService;
 import com.seafood.order.api.dto.CartItemResponse;
 import com.seafood.order.api.dto.OrderResponse;
+import com.seafood.order.domain.SalesSummary;
 import com.seafood.order.api.dto.RefundResponse;
 import com.seafood.order.domain.Cart;
 import com.seafood.order.domain.CartItem;
@@ -20,10 +25,12 @@ import com.seafood.order.domain.RefundStatus;
 import com.seafood.order.infra.RefundDocument;
 import com.seafood.order.infra.RefundMapper;
 import com.seafood.order.infra.RefundRepository;
-import com.seafood.product.domain.Product;
 import com.seafood.product.infra.ProductRepository;
 import com.seafood.shared.error.DomainException;
 import com.seafood.shared.error.NotFoundException;
+import com.seafood.shared.infra.Csv;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import com.seafood.shared.security.Role;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -38,14 +45,15 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * 订单服务(参见 specs/backend-api §Order lifecycle)。
  *
  * <p>关键路径:
  * <ul>
- *   <li>create:读 cart → 拉商品最新价/库存 → 快照 → 调 ProductService.decrementStock
- *       (扣减失败回滚整个下单,见 catch)→ 持久化 → 清空 cart</li>
+ *   <li>create:读 cart → 拉商品最新价/库存 → 快照 → 调 ProductRepository.reserveStock
+ *       (扣减失败回滚整个下单,见 catch)→ 持久化 → 移除已购行</li>
  *   <li>list:调用方角色决定 userId 过滤 — CUSTOMER 看自己,ADMIN 看全部</li>
  *   <li>ship/cancel:状态机集中规则,任何越界抛 DomainException</li>
  * </ul>
@@ -64,6 +72,8 @@ import java.util.List;
 @Service
 public class OrderService {
 
+    private final UserService users;
+    private final OrderTransactions transactions;
     private final OrderRepository orders;
     private final CartRepository carts;
     private final ProductRepository products;
@@ -78,17 +88,25 @@ public class OrderService {
     }
 
     /**
-     * 4.7 引入:5 参构造(带 RefundRepository)— 业务创建路径用。
+     * 4.7 引入:5 参构造(带 RefundRepository)保留给旧测试。
      * 旧 4 参构造保留用于历史测试/其他不涉及退款的场景,内部把 refunds 显式置 null;
      * 调用退款方法时若 refunds == null,Service 抛 IllegalStateException(防止线上
      * 漏配导致"silent skip 退款")。
      */
-    @Autowired
     public OrderService(OrderRepository orders,
                         CartRepository carts,
                         ProductRepository products,
                         RefundRepository refunds,
                         MeterRegistry meterRegistry) {
+        this(orders, carts, products, refunds, meterRegistry, null, new OrderTransactions(null, false));
+    }
+
+    @Autowired
+    public OrderService(OrderRepository orders, CartRepository carts, ProductRepository products,
+                        RefundRepository refunds, MeterRegistry meterRegistry, UserService users,
+                        OrderTransactions transactions) {
+        this.transactions = transactions;
+        this.users = users;
         this.orders = orders;
         this.carts = carts;
         this.products = products;
@@ -99,7 +117,7 @@ public class OrderService {
     private RefundRepository refunds() {
         if (refunds == null) {
             throw new IllegalStateException(
-                    "RefundRepository 未注入 — Spring 容器应注入 5 参构造;"
+                    "RefundRepository 未注入 — Spring 容器应注入完整构造;"
                     + "历史 4 参构造只用于非退款测试场景");
         }
         return refunds;
@@ -128,6 +146,10 @@ public class OrderService {
      *                       {@code null}/未识别值按 FREE 兜底,不拒绝建单
      */
     public OrderResponse create(String userId, String paymentMethod, String shippingMethod) {
+        return transactions.execute(() -> createFromCart(userId, paymentMethod, shippingMethod));
+    }
+
+    private OrderResponse createFromCart(String userId, String paymentMethod, String shippingMethod) {
         Cart cart = carts.findById(userId)
                 .map(d -> new com.seafood.order.domain.Cart(d.getUserId(), d.getItems(), d.getUpdatedAt()))
                 .orElseThrow(() -> new DomainException("购物车为空"));
@@ -153,11 +175,7 @@ public class OrderService {
         // 3) 持久化订单
         OrderResponse response = persistOrder(userId, items, shippingMethod);
 
-        // 4) 清空 cart —— 仅 cart 路径才碰 carts repository;
-        // explicit-items 直接购买路径(design D3)绝不读/清购物车
-        carts.deleteById(userId);
-
-        // 5) 埋点(顺序恢复 pre-diff:先清 cart 再记 metric,和 ade2df2 一致)
+        removePurchased(userId, cart.updatedAt(), selectedLines.stream().map(LineItem::productId).toList());
         recordOrderCreatedMetric(paymentMethod);
 
         return response;
@@ -179,8 +197,12 @@ public class OrderService {
      * 决策 1 + 风险清单——此前该路径不带 shippingMethod,缺省按 FREE 兜底,与 mp 默认选中项一致)。
      */
     public OrderResponse create(String userId, List<CartItemRequest> items, String shippingMethod) {
+        return transactions.execute(() -> createFromItems(userId, items, shippingMethod));
+    }
+
+    private OrderResponse createFromItems(String userId, List<CartItemRequest> items, String shippingMethod) {
         if (items == null || items.isEmpty()) {
-            return create(userId, "wechat", shippingMethod);
+            return createFromCart(userId, "wechat", shippingMethod);
         }
         List<LineItem> lines = items.stream()
                 .map(req -> new LineItem(req.productId(), req.quantity()))
@@ -238,17 +260,18 @@ public class OrderService {
             items.add(new OrderItem(pd.getId(), pd.getName(), pd.getPrice(), line.quantity()));
         }
 
-        // 2) 扣减库存(失败时记录已扣商品;Mongo 事务在生产应启用 — design §6.1 TODO)
-        java.util.List<String> decremented = new ArrayList<>();
+        // 其他请求可能在商品校验后抢先扣减。只退回已确认扣减的行。
+        List<OrderItem> reserved = new ArrayList<>();
         try {
-            for (OrderItem it : items) {
-                Product p = productDecrementOrThrow(it.productId(), it.quantity());
-                decremented.add(p.id());
+            for (OrderItem item : items) {
+                if (products.reserveStock(item.productId(), item.quantity()) != 1) {
+                    throw new DomainException("库存不足或商品已下架:" + item.productName());
+                }
+                reserved.add(item);
             }
-        } catch (DomainException e) {
-            // 暂不回滚:无 Mongo 事务,反向 inc 风险比保留更糟;运维侧 reconcile
-            // 后续接事务后改为 throw + 自动回滚
-            throw e;
+        } catch (RuntimeException failure) {
+            if (!transactions.enabled()) restoreStock(reserved);
+            throw failure;
         }
         return items;
     }
@@ -259,6 +282,11 @@ public class OrderService {
      * 清 cart → 埋点),见 {@link #recordOrderCreatedMetric}。
      */
     private OrderResponse persistOrder(String userId, List<OrderItem> items, String shippingMethod) {
+        return persistOrder(userId, items, shippingMethod, null, null);
+    }
+
+    private OrderResponse persistOrder(String userId, List<OrderItem> items, String shippingMethod,
+                                       ShippingAddress address, String remark) {
         // fix-order-amount-contract:运费 + 优惠权威计算在此(design.md 决策 1)——
         // 绝不信任客户端传入的金额,totalAmount 完全由后端从 items + shippingMethod 算出。
         BigDecimal subtotal = items.stream().map(OrderItem::subtotal).reduce(BigDecimal.ZERO, BigDecimal::add);
@@ -271,7 +299,7 @@ public class OrderService {
         // 无外部承运商,delivery SLA 由 admin 配置后此处读配置,先写死 24h)。
         Instant estimatedDelivery = now.plus(Duration.ofHours(24));
         Order order = new Order(null, userId, items, subtotal, shippingFee, discount, total,
-                new OrderStatus.Pending(), null, null, null, estimatedDelivery, now, now);
+                new OrderStatus.Pending(), null, null, null, estimatedDelivery, now, now, address, remark, shippingMethod, null);
         OrderDocument saved = orders.save(OrderMapper.toDocument(order));
         return OrderResponse.from(OrderMapper.toDomain(saved));
     }
@@ -284,13 +312,87 @@ public class OrderService {
      */
     private void recordOrderCreatedMetric(String paymentMethod) {
         String method = (paymentMethod == null || paymentMethod.isBlank()) ? "wechat" : paymentMethod;
-        meterRegistry.counter("orders.created", "paymentMethod", method).increment();
+        transactions.afterCommit(() -> meterRegistry.counter("orders.created", "paymentMethod", method).increment());
     }
 
-    /** cart 路径 / explicit-items 路径共用的建单行(productId + quantity)。 */
+    /** 先按登录用户校验地址、购物车和数量，所有检查通过后才扣库存。 */
+    public OrderResponse checkout(UserPrincipal me, CreateOrderRequest body) {
+        return transactions.execute(() -> checkoutSelected(me, body));
+    }
+
+    private OrderResponse checkoutSelected(UserPrincipal me, CreateOrderRequest body) {
+        if (body.addressId() == null || body.addressId().isBlank()) {
+            throw new DomainException("请选择收货地址");
+        }
+        var address = users.getOwnAddress(me, body.addressId());
+        var snapshot = new ShippingAddress(address.id(), address.name(), address.phone(),
+                address.province(), address.city(), address.district(), address.detail());
+        String remark = body.remark() == null || body.remark().isBlank() ? null : body.remark().strip();
+        String method = body.shippingMethod() == null ? OrderPricing.SHIPPING_FREE : body.shippingMethod();
+        if (!List.of(OrderPricing.SHIPPING_FREE, OrderPricing.SHIPPING_SF, OrderPricing.SHIPPING_ZTO).contains(method)) {
+            throw new DomainException("配送方式无效，请重新选择");
+        }
+
+        String userId = me.getId();
+        boolean implicitCart = body.items() == null || body.items().isEmpty();
+        if (implicitCart && body.fromCart() != null) throw new DomainException("请勾选要购买的商品");
+        var cart = implicitCart || Boolean.TRUE.equals(body.fromCart())
+                ? carts.findById(userId).orElseThrow(() -> new DomainException("购物车为空"))
+                : null;
+        List<LineItem> lines = implicitCart
+                ? cart.getItems().stream().filter(CartItem::selected)
+                        .map(it -> new LineItem(it.productId(), it.quantity())).toList()
+                : body.items().stream().map(it -> new LineItem(it.productId(), it.quantity())).toList();
+        if (lines.isEmpty()) throw new DomainException("请勾选要购买的商品");
+        List<String> ids = lines.stream().map(LineItem::productId).distinct().toList();
+        if (ids.size() != lines.size()) throw new DomainException("订单中有重复商品");
+        if (cart != null) {
+            var current = cart.getItems().stream().map(it -> new LineItem(it.productId(), it.quantity())).toList();
+            if (!current.containsAll(lines)) throw new DomainException("购物车已变更，请返回购物车重新确认");
+        }
+        List<OrderItem> items = validateAndDecrementLines(lines, lines);
+        OrderResponse order = persistOrder(userId, items, method, snapshot, remark);
+        if (cart != null) removePurchased(userId, cart.getUpdatedAt(), ids);
+        recordOrderCreatedMetric("wechat");
+        return order;
+    }
+
+    // 副本集下清理失败回滚整单。单机模式无法撤销已保存的订单，记录异常并避免客户端重复提交。
+    private void removePurchased(String userId, Instant cartUpdatedAt, List<String> ids) {
+        try {
+            if (carts.removePurchased(userId, cartUpdatedAt, ids) == 0) {
+                if (transactions.enabled()) throw new DomainException("购物车已变更，请刷新后重新结算");
+                meterRegistry.counter("orders.cart.cleanup.skipped").increment();
+            }
+        } catch (org.springframework.dao.DataAccessException failure) {
+            if (transactions.enabled()) throw failure;
+            meterRegistry.counter("orders.cart.cleanup.failed").increment();
+        }
+    }
+
     private record LineItem(String productId, int quantity) {}
 
     // ----- list -----
+
+    /** 管理端在分页前完成筛选。精确订单号查询走主键索引。 */
+    public Page<OrderResponse> listForAdmin(String status, String orderId, Pageable pageable) {
+        return adminOrders(status, orderId, pageable).map(d -> OrderResponse.from(OrderMapper.toDomain(d)).summary());
+    }
+
+    private Page<OrderDocument> adminOrders(String status, String orderId, Pageable pageable) {
+        if (currentRole() != Role.ADMIN) throw new NotFoundException("无权查看订单");
+        String filter = status == null || status.isBlank() ? null : OrderStatus.of(status).code();
+        Page<OrderDocument> page;
+        if (orderId != null && !orderId.isBlank()) {
+            var found = orders.findById(orderId.strip())
+                    .filter(doc -> filter == null || filter.equals(doc.getStatus()));
+            page = new PageImpl<>(pageable.getOffset() == 0 ? found.stream().toList() : List.of(),
+                    pageable, found.isPresent() ? 1 : 0);
+        } else {
+            page = filter == null ? orders.findAll(pageable) : orders.findByStatus(filter, pageable);
+        }
+        return page;
+    }
 
     public Page<OrderResponse> list(String requestedUserId, Pageable pageable) {
         boolean isAdmin = currentRole() == Role.ADMIN;
@@ -316,6 +418,16 @@ public class OrderService {
      * 默认按 updatedAt 倒序(最新操作在前)。
      */
     public Page<RefundResponse> listRefunds(String status, Pageable pageable) {
+        return listRefunds(status, null, pageable);
+    }
+
+    public Page<RefundResponse> listRefunds(String status, String orderId, Pageable pageable) {
+        if (orderId != null && !orderId.isBlank()) {
+            var related = (status == null || status.isBlank())
+                    ? refunds.findByOrderId(orderId, pageable)
+                    : refunds.findByOrderIdAndStatus(orderId, status, pageable);
+            return related.map(d -> RefundResponse.from(RefundMapper.toDomain(d)));
+        }
         Page<RefundDocument> page = (status == null || status.isBlank())
                 ? refunds.findAll(pageable)
                 : refunds.findByStatus(status, pageable);
@@ -325,92 +437,92 @@ public class OrderService {
     // ----- ship / cancel(状态机)-----
 
     public OrderResponse ship(String orderId) {
-        Order o = load(orderId);
-        Order next = o.markShipped(Instant.now());
-        return OrderResponse.from(persistAndReturn(next));
+        return ship(orderId, null, null);
     }
 
-    /**
-     * 4.13 批量发货(参见 design.md §5.1 + specs/admin-batch-operations §Bulk ship)。
-     *
-     * <p>策略:逐单处理 + 失败跳过。任一单失败不阻塞其它单(类似 Stripe / Shopify
-     * batch API),比"全有或全无"更友好 — admin 不必因 1 单异常重发整批。
-     *
-     * <p>每单校验:
-     * <ul>
-     *   <li>订单存在(否则 404 reason)</li>
-     *   <li>订单状态为 PAID(否则 DomainException,reason 明确说明当前状态)</li>
-     * </ul>
-     * 校验失败:收集到 {@code failed} 列表,继续处理下一单;
-     * 校验成功:调 {@code markShipped(when)},如有 carrier/trackingNumber 一并挂上
-     * (见 4.1 OrderTracking 值对象 — 4.13 与 4.18 共用入口),持久化后 add 到 success。
-     *
-     * <p>调用方(AdminOrderController)负责鉴权 — ADMIN only。
-     *
-     * @return 包含 successIds / failed(每项 orderId + reason)/ 统计计数的响应
-     */
-    public com.seafood.bff.admin.dto.BatchShipResponse batchShip(
-            java.util.List<String> orderIds,
-            String carrier,
-            String trackingNumber) {
-        java.util.List<String> success = new java.util.ArrayList<>();
-        java.util.List<com.seafood.bff.admin.dto.BatchShipResponse.FailedItem> failed = new java.util.ArrayList<>();
+    private OrderTracking tracking(String carrier, String trackingNumber) {
+        boolean hasCarrier = carrier != null && !carrier.isBlank();
+        boolean hasNumber = trackingNumber != null && !trackingNumber.isBlank();
+        if (hasCarrier != hasNumber) throw new DomainException("请同时填写承运商和物流单号");
+        if (!hasCarrier) return null;
+        return new OrderTracking(carrier.strip(), trackingNumber.strip(),
+                List.of(new com.seafood.order.domain.TrackingEvent(Instant.now(), "SHIPPED", "", "已发货")));
+    }
 
-        // 解析一次 tracking(可能为 null — admin 可后续单独录物流)
-        OrderTracking tracking = null;
-        if (carrier != null && !carrier.isBlank()
-                && trackingNumber != null && !trackingNumber.isBlank()) {
-            // 至少一个事件,标记"已发货"起始点
-            tracking = new OrderTracking(
-                    carrier.trim(),
-                    trackingNumber.trim(),
-                    java.util.List.of(new com.seafood.order.domain.TrackingEvent(
-                            Instant.now(), "SHIPPED", "", "已发货")));
-        } else if ((carrier != null && !carrier.isBlank())
-                || (trackingNumber != null && !trackingNumber.isBlank())) {
-            // 部分填写:拒,避免只填承运商没单号这种半截状态
-            failed.add(new com.seafood.bff.admin.dto.BatchShipResponse.FailedItem(
-                    "(global)", "carrier 与 trackingNumber 必须同时填写或同时留空"));
-            // 注意:这种情况不 return,继续处理 orderIds(它们可能没问题)
+    public OrderResponse ship(String orderId, String carrier, String trackingNumber) {
+        return shipOne(orderId, tracking(carrier, trackingNumber));
+    }
+
+    private OrderResponse shipOne(String orderId, OrderTracking tracking) {
+        return transactions.execute(() -> {
+            Order previous = load(orderId);
+            Order shipped = previous.markShipped(Instant.now());
+            if (tracking != null) shipped = shipped.attachTracking(tracking);
+            return persistShipment(previous, shipped);
+        });
+    }
+
+    public OrderResponse addTracking(String orderId, String carrier, String trackingNumber) {
+        OrderTracking tracking = tracking(carrier, trackingNumber);
+        if (tracking == null) throw new DomainException("请填写承运商和物流单号");
+        return transactions.execute(() -> {
+            Order order = load(orderId);
+            if (!(order.status() instanceof OrderStatus.Shipped) || order.tracking() != null) {
+                throw new DomainException("仅已发货且没有物流记录的订单允许补录");
+            }
+            return persistShipment(order, order.attachTracking(tracking));
+        });
+    }
+
+    private OrderResponse persistShipment(Order previous, Order shipped) {
+        if (orders.shipIfUntracked(previous.id(), previous.status().code(), shipped.tracking(),
+                shipped.updatedAt()) != 1) {
+            throw new DomainException("订单状态或物流已变更，请刷新后再试");
         }
+        return OrderResponse.from(shipped);
+    }
 
+    /** 整批参数先校验，再逐单独立提交。单笔业务失败不影响其它订单。 */
+    public com.seafood.bff.admin.dto.BatchShipResponse batchShip(
+            List<String> orderIds, String carrier, String trackingNumber) {
+        List<String> success = new ArrayList<>();
+        List<com.seafood.bff.admin.dto.BatchShipResponse.FailedItem> failed = new ArrayList<>();
+        OrderTracking tracking = tracking(carrier, trackingNumber);
+        if (orderIds.stream().distinct().count() != orderIds.size()) throw new DomainException("订单号重复");
         for (String orderId : orderIds) {
             try {
-                Order o = load(orderId);
-                Order shipped = o.markShipped(Instant.now());
-                if (tracking != null) {
-                    shipped = shipped.attachTracking(tracking);
-                }
-                persistAndReturn(shipped);
+                shipOne(orderId, tracking);
                 success.add(orderId);
-            } catch (com.seafood.shared.error.NotFoundException e) {
+            } catch (NotFoundException | DomainException e) {
                 failed.add(new com.seafood.bff.admin.dto.BatchShipResponse.FailedItem(
-                        orderId, "订单不存在"));
-            } catch (com.seafood.shared.error.DomainException e) {
-                failed.add(new com.seafood.bff.admin.dto.BatchShipResponse.FailedItem(
-                        orderId, e.getMessage()));
+                        orderId, e instanceof NotFoundException ? "订单不存在" : e.getMessage()));
             }
         }
         return com.seafood.bff.admin.dto.BatchShipResponse.of(success, failed);
     }
 
     public OrderResponse cancel(String orderId, String reason) {
-        Order o = load(orderId);
+        return transactions.execute(() -> cancelAndRestock(orderId, reason));
+    }
+
+    private OrderResponse cancelAndRestock(String orderId, String reason) {
+        Order o = loadVisibleOrder(orderId);
         Order next = o.cancel(reason, Instant.now());
-        OrderResponse resp = OrderResponse.from(persistAndReturn(next));
+        OrderResponse resp = persistStatus(o, next);
+        restoreStock(o.items());
 
         // 业务埋点(PR #3 3.4):取消成功时累加。reason 规范化到低基数白名单
         // (user / timeout / admin)— 其他输入(空 / 随意字符串)归到 "other",防止
         // 用户/攻击者在 reason 里塞高基数字符串污染 PromQL 时间序列。
         String tag = normalizeCancelReason(reason);
-        meterRegistry.counter("orders.cancelled", "reason", tag).increment();
+        transactions.afterCommit(() -> meterRegistry.counter("orders.cancelled", "reason", tag).increment());
         return resp;
     }
 
     public OrderResponse markPaid(String orderId) {
         Order o = load(orderId);
         Order next = o.markPaid(Instant.now());
-        OrderResponse resp = OrderResponse.from(persistAndReturn(next));
+        OrderResponse resp = persistStatus(o, next);
 
         // 业务埋点(PR #3 3.5):支付成功时累加。paymentMethod tag 暂固定 "wechat"
         // (本期单渠道,订单创建时无 paymentMethod 字段 — Sprint 3 接入真实支付再
@@ -431,14 +543,18 @@ public class OrderService {
      * 状态机检查见 {@link OrderAction#CONFIRM_RECEIVE};埋点 {@code orders.completed}。
      */
     public OrderResponse confirmReceive(String orderId) {
+        return transactions.execute(() -> completeOrder(orderId));
+    }
+
+    private OrderResponse completeOrder(String orderId) {
         Order o = load(orderId);
         if (!OrderAction.CONFIRM_RECEIVE.isAllowedFrom(o.status())) {
             throw new DomainException("Only SHIPPED orders can be confirmed received: current "
                     + o.status().code());
         }
         Order next = o.markCompleted(Instant.now());
-        OrderResponse resp = OrderResponse.from(persistAndReturn(next));
-        meterRegistry.counter("orders.completed").increment();
+        OrderResponse resp = persistStatus(o, next);
+        transactions.afterCommit(() -> meterRegistry.counter("orders.completed").increment());
         return resp;
     }
 
@@ -447,7 +563,7 @@ public class OrderService {
      * 仅返回一组 {@code CartItem} 给前端用,前端自己 addToCart。埋点 {@code orders.rebuy}。
      */
     public List<CartItemResponse> rebuy(String orderId) {
-        Order o = load(orderId);
+        Order o = loadVisibleOrder(orderId);
         if (!OrderAction.REBUY.isAllowedFrom(o.status())) {
             throw new DomainException("Cannot rebuy order in status " + o.status().code());
         }
@@ -458,18 +574,18 @@ public class OrderService {
                 .toList();
     }
 
-    /**
-     * sprint-1-closure 1.5 — 提醒发货(PAID 状态发通知,无状态变更)。本期 stub:
-     * 调一个 todo-stub,后续接 push 平台。埋点 {@code orders.remind_ship}。
-     */
+    /** 一张待发货订单只记录第一次提醒，不覆盖已更新的物流或退款状态。 */
     public void remindShip(String orderId) {
-        Order o = load(orderId);
-        if (!OrderAction.REMIND_SHIP.isAllowedFrom(o.status())) {
-            throw new DomainException("Only PAID orders can be reminded to ship: current "
-                    + o.status().code());
+        Order order = loadVisibleOrder(orderId);
+        if (!OrderAction.REMIND_SHIP.isAllowedFrom(order.status())) {
+            throw new DomainException("仅待发货订单可以提醒发货");
         }
-        // TODO(sprint-3): call WeChat subscribe-message API
-        meterRegistry.counter("orders.remind_ship").increment();
+        if (order.shipReminderAt() != null) return;
+        if (orders.recordShipReminder(orderId, Instant.now()) == 1) {
+            meterRegistry.counter("orders.remind_ship").increment();
+        } else if (!(loadVisibleOrder(orderId).status() instanceof OrderStatus.Paid)) {
+            throw new DomainException("订单状态已变更，请刷新后查看");
+        }
     }
 
     /**
@@ -528,7 +644,7 @@ public class OrderService {
     // ----- 跨模块只读(BFF 用)-----
 
     public OrderResponse get(String orderId) {
-        return OrderResponse.from(load(orderId));
+        return detail(load(orderId));
     }
 
     /**
@@ -540,25 +656,45 @@ public class OrderService {
      * 鉴权失败抛 NotFoundException(与 order not-found 同样语义,防 enumeration)。
      */
     public OrderTracking getTracking(String orderId) {
+        return loadVisibleOrder(orderId).tracking();
+    }
+
+    public OrderResponse getVisibleOrder(String orderId) {
+        return detail(loadVisibleOrder(orderId));
+    }
+
+    // 只在订单详情查询最后一次申请。拒绝后订单上的活动 refundId 已清空。
+    private OrderResponse detail(Order order) {
+        if (order.status() instanceof OrderStatus.Pending || order.status() instanceof OrderStatus.Cancelled) {
+            return OrderResponse.from(order);
+        }
+        RefundResponse latest = refunds().findFirstByOrderIdOrderByCreatedAtDescIdDesc(order.id())
+                .map(RefundMapper::toDomain).map(RefundResponse::from).orElse(null);
+        return OrderResponse.from(order, latest);
+    }
+
+    private Order loadVisibleOrder(String orderId) {
         Order o = load(orderId);
         boolean isAdmin = currentRole() == Role.ADMIN;
         if (!isAdmin && !o.userId().equals(currentUserId())) {
             // 鉴权失败:对外表现为订单不存在
             throw new NotFoundException("订单不存在:" + orderId);
         }
-        return o.tracking();
+        return o;
     }
 
     public long countCreatedSince(Instant from) {
         return orders.countByCreatedAtGreaterThanEqual(from);
     }
 
-    public BigDecimal sumTotalAmountCreatedSince(Instant from) {
-        return orders.findTop500ByOrderByCreatedAtDesc().stream()
-                .takeWhile(doc -> doc.getCreatedAt() != null && !doc.getCreatedAt().isBefore(from))
-                .map(OrderDocument::getTotalAmount)
-                .filter(amount -> amount != null)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
+    public long countAwaitingShipment() {
+        return orders.countByStatus("PAID");
+    }
+
+    public SalesSummary salesSince(Instant from) {
+        // $group 的结果为零行或一行。Spring Data AOT 对聚合查询生成列表返回值。
+        var rows = orders.salesSince(from, SalesSummary.STATUSES);
+        return rows.isEmpty() ? SalesSummary.EMPTY : rows.getFirst();
     }
 
     // ----- 4.7 / 4.8 退款(Refund 生命周期)-----
@@ -579,6 +715,10 @@ public class OrderService {
      * 失败路径:任何校验失败抛 DomainException / NotFoundException,事务未启用不产生副作用。
      */
     public RefundResponse requestRefund(String orderId, BigDecimal amount, String reason) {
+        return transactions.execute(() -> createRefund(orderId, amount, reason));
+    }
+
+    private RefundResponse createRefund(String orderId, BigDecimal amount, String reason) {
         Order o = load(orderId);
 
         // 鉴权:非订单主且非 ADMIN → 对外表现为订单不存在
@@ -602,25 +742,20 @@ public class OrderService {
             throw new DomainException("退款金额不能超过订单总额:" + o.totalAmount());
         }
 
-        // 同单未决退款单:返回 409 语义(DomainException → GlobalExceptionHandler 映射 409)
-        refunds().findByOrderId(orderId).ifPresent(existing -> {
-            if (!existing.getStatus().equals("APPROVED")
-                    && !existing.getStatus().equals("REJECTED")) {
-                throw new DomainException("该订单已有进行中的退款申请,状态:" + existing.getStatus());
-            }
-            // 已 APPROVED / REJECTED 的历史退款单允许再次申请(客服场景:同单分批退)
-        });
+        if (reason == null || reason.isBlank()) throw new DomainException("请填写退款原因");
+        if (refunds().existsByOrderIdAndStatus(orderId, "REQUESTED")) {
+            throw new DomainException("该订单已有进行中的退款申请");
+        }
 
         Instant now = Instant.now();
         Refund refund = new Refund(
-                null, orderId, o.userId(), amount, reason,
+                null, orderId, o.userId(), amount, reason.strip(),
                 new com.seafood.order.domain.RefundStatus.Requested(),
-                now, now);
+                now, now, o.status().code(), null);
+        Order next = o.markRefunding(now);
         RefundDocument savedRefund = refunds().save(RefundMapper.toDocument(refund));
-
-        // 同步:Order 转 REFUNDING + 挂上 refundId(4.20 admin-ui / 详情页依赖)
-        Order next = o.markRefunding(now).attachRefundId(savedRefund.getId());
-        orders.save(OrderMapper.toDocument(next));
+        updateRefundOrder(o, next.attachRefundId(savedRefund.getId()),
+                () -> refunds().deleteByIdAndStatus(savedRefund.getId(), "REQUESTED"));
 
         return RefundResponse.from(RefundMapper.toDomain(savedRefund));
     }
@@ -630,6 +765,10 @@ public class OrderService {
      * 成功路径:Refund REQUESTED → APPROVED + Order REFUNDING → REFUNDED,持久化两者。
      */
     public RefundResponse approveRefund(String refundId) {
+        return transactions.execute(() -> approveAndUpdateOrder(refundId));
+    }
+
+    private RefundResponse approveAndUpdateOrder(String refundId) {
         Refund r = loadRefund(refundId);
 
         // 优先校验 Refund 状态(早返回,不依赖 Order 加载)—
@@ -639,6 +778,9 @@ public class OrderService {
         }
 
         Order o = load(r.orderId());
+        if (o.refundId() != null && !o.refundId().equals(r.id())) {
+            throw new DomainException("该退款单已不是当前申请，请刷新");
+        }
 
         // 防御:Order 状态与 Refund 状态应一致(REFUNDING)
         if (!(o.status() instanceof OrderStatus.Refunding)) {
@@ -647,52 +789,84 @@ public class OrderService {
 
         Instant now = Instant.now();
         Refund approved = r.approve(now);
-        RefundDocument savedRefund = refunds().save(RefundMapper.toDocument(approved));
-
-        Order refunded = o.markRefunded(now);
-        orders.save(OrderMapper.toDocument(refunded));
+        reviewRefund(r, approved, o, o.markRefunded(now));
+        // 发货前整单退款可以立即回补，已发出和部分退款需核实实物。
+        if ("PAID".equals(r.originalOrderStatus()) && r.amount().compareTo(o.totalAmount()) == 0) {
+            restoreStock(o.items());
+        }
 
         // 业务埋点(4.9):admin 同意退款时累加。paymentMethod 暂固定 "wechat"
         // (本期单渠道,Refund 实体未带 paymentMethod 字段 — Sprint 3 接入真实
         // 退款渠道再扩展);amountBucket 复用 OrderMetrics.bucketize(订单金额,4 档
         // 几何分桶 — 严格低基数标签白名单,设计同 orders.paid)。
         String amountBucket = OrderMetrics.bucketize(o.totalAmount());
-        meterRegistry.counter("orders.refunded",
+        transactions.afterCommit(() -> meterRegistry.counter("orders.refunded",
                         "paymentMethod", "wechat",
                         "amountBucket", amountBucket)
-                .increment();
+                .increment());
 
-        return RefundResponse.from(RefundMapper.toDomain(savedRefund));
+        return RefundResponse.from(approved);
     }
 
-    /**
-     * 4.8:admin 拒绝退款。校验:Refund 存在 + REQUESTED;Order 必须 REFUNDING。
-     * 成功路径:Refund REQUESTED → REJECTED + Order REFUNDING → COMPLETED(回退到
-     * "已签收"业务态,详见 {@link Order#markRefundRejected} javadoc)。
-     *
-     * <p>{@code reason} 是 admin 拒绝原因(可选,但 UI 强烈建议填,审计需要)。
-     * 当前实现:reason 仅入参校验非空长度,未持久化到 Refund 字段(Sprint 3 4.8 范围内
-     * 不引入新字段;后续可加 {@code rejectReason} 列)。
-     */
+    /** 拒绝退款时保存审核意见，恢复申请前的履约状态。 */
     public RefundResponse rejectRefund(String refundId, String reason) {
+        return transactions.execute(() -> rejectAndRestoreOrder(refundId, reason));
+    }
+
+    private RefundResponse rejectAndRestoreOrder(String refundId, String reason) {
         if (reason != null && reason.length() > 200) {
             throw new DomainException("拒绝原因超过 200 字符上限");
         }
         Refund r = loadRefund(refundId);
         Order o = load(r.orderId());
+        if (o.refundId() != null && !o.refundId().equals(r.id())) {
+            throw new DomainException("该退款单已不是当前申请，请刷新");
+        }
 
         if (!(o.status() instanceof OrderStatus.Refunding)) {
             throw new DomainException("订单状态非 REFUNDING,无法拒绝退款:" + o.status().code());
         }
 
         Instant now = Instant.now();
-        Refund rejected = r.reject(now);
-        RefundDocument savedRefund = refunds().save(RefundMapper.toDocument(rejected));
+        if (reason == null || reason.isBlank()) throw new DomainException("请填写拒绝原因");
+        Refund rejected = r.reject(now, reason.strip());
+        Order rolledBack = o.markRefundRejected(r.originalOrderStatus(), now);
+        reviewRefund(r, rejected, o, rolledBack);
+        return RefundResponse.from(rejected);
+    }
 
-        Order rolledBack = o.markRefundRejected(now);
-        orders.save(OrderMapper.toDocument(rolledBack));
+    private void reviewRefund(Refund request, Refund decision, Order order, Order next) {
+        // 先争取本次申请的唯一审核权。另一个同意或拒绝请求不能写订单、回补库存或计数。
+        if (refunds().updateStatusIfCurrent(request.id(), "REQUESTED", decision.status().code(),
+                decision.rejectReason(), decision.updatedAt()) != 1) {
+            throw new DomainException("退款状态已变更，请刷新后再试");
+        }
+        updateRefundOrder(order, next, () -> refunds().updateStatusIfCurrent(request.id(),
+                decision.status().code(), "REQUESTED", request.rejectReason(), request.updatedAt()));
+    }
 
-        return RefundResponse.from(RefundMapper.toDomain(savedRefund));
+    private void updateRefundOrder(Order previous, Order next, Runnable undoRefundWrite) {
+        try {
+            if (orders.updateRefundIfCurrent(previous.id(), previous.status().code(), previous.refundId(),
+                    next.status().code(), next.refundId(), next.updatedAt()) != 1) {
+                throw new DomainException("订单状态已变更，请刷新后再试");
+            }
+        } catch (RuntimeException failure) {
+            if (!transactions.enabled()) {
+                // 单机模式只撤销本次退款写入。写入结果不确定时先回读，避免撤销已生效的审核。
+                try {
+                    if (failure instanceof DomainException || orders.findById(previous.id())
+                            .filter(d -> previous.status().code().equals(d.getStatus())
+                                    && Objects.equals(previous.refundId(), d.getRefundId()))
+                            .isPresent()) {
+                        undoRefundWrite.run();
+                    }
+                } catch (RuntimeException compensationFailure) {
+                    failure.addSuppressed(compensationFailure);
+                }
+            }
+            throw failure;
+        }
     }
 
     private Refund loadRefund(String refundId) {
@@ -722,43 +896,40 @@ public class OrderService {
      * pipeline + 游标分批。
      *
      * <p>CSV 转义规则(RFC 4180):字段包含 {@code ,} / {@code "} / 换行时,整个字段
-     * 用双引号包裹,字段内双引号用 {@code ""} 转义。本方法走集中 helper {@link #csvEscape}
+     * 用双引号包裹,字段内双引号用 {@code ""} 转义。本方法走集中 helper {@link Csv#text(String)}
      * 避免散落判断。
      */
     public String exportRecentOrdersAsCsv(int limit) {
-        var docs = orders.findTop500ByOrderByCreatedAtDesc();
+        return ordersCsv(orders.findTop500ByOrderByCreatedAtDesc(), limit);
+    }
+
+    public String exportFilteredOrdersAsCsv(String status, String orderId, int limit) {
+        var page = PageRequest.of(0, limit, Sort.by(Sort.Direction.DESC, "createdAt", "id"));
+        return ordersCsv(adminOrders(status, orderId, page).getContent(), limit);
+    }
+
+    private String ordersCsv(List<OrderDocument> docs, int limit) {
         int n = Math.min(limit, docs.size());
 
         StringBuilder sb = new StringBuilder(256 + n * 80);
         sb.append("订单号,用户ID,金额(元),状态,取消原因,创建时间,更新时间\n");
         for (int i = 0; i < n; i++) {
             var d = docs.get(i);
-            sb.append(csvEscape(d.getId())).append(',')
-              .append(csvEscape(d.getUserId())).append(',')
+            sb.append(Csv.text(d.getId())).append(',')
+              .append(Csv.text(d.getUserId())).append(',')
               .append(d.getTotalAmount() == null ? "" : d.getTotalAmount().toPlainString()).append(',')
-              .append(csvEscape(d.getStatus())).append(',')
-              .append(csvEscape(d.getCancelReason())).append(',')
+              .append(Csv.text(d.getStatus())).append(',')
+              .append(Csv.text(d.getCancelReason())).append(',')
               .append(d.getCreatedAt() == null ? "" : d.getCreatedAt().toString()).append(',')
               .append(d.getUpdatedAt() == null ? "" : d.getUpdatedAt().toString()).append('\n');
         }
         return sb.toString();
     }
 
-    /** RFC 4180 CSV 字段转义:含 {@code ,} / {@code "} / 换行 → 用双引号包裹,内部 {@code "} → {@code ""}。 */
-    private static String csvEscape(String value) {
-        if (value == null) return "";
-        boolean needsQuote = value.indexOf(',') >= 0
-                || value.indexOf('"') >= 0
-                || value.indexOf('\n') >= 0
-                || value.indexOf('\r') >= 0;
-        if (!needsQuote) return value;
-        return "\"" + value.replace("\"", "\"\"") + "\"";
-    }
-
     /**
      * 4.14:渲染拣货单为可打印 HTML(浏览器 Ctrl+P 另存 PDF)。本期 HTML 兜底,
      * 见 {@code AdminOrderController.printPicklist} javadoc 决策说明。
-     * 包含字段:订单号 / 用户 ID / 收货信息(暂无,商品配送地址由后续地址模块接入)
+     * 包含字段:订单号 / 用户 ID / 下单收货快照和订单备注
      * / 商品行(name × qty,小计)/ 订单总金额 / 状态 / 创建时间。
      */
     public String renderPicklistHtml(String orderId) {
@@ -781,7 +952,23 @@ public class OrderService {
           .append("<div class=\"meta\">用户 ID:").append(htmlEscape(o.userId())).append("</div>")
           .append("<div class=\"meta\">状态:").append(o.status().code()).append("</div>")
           .append("<div class=\"meta\">创建时间:").append(o.createdAt()).append("</div>")
-          .append("<table><thead><tr><th>#</th><th>商品</th><th class=\"right\">单价</th>")
+          .append("<div class=\"meta\">配送方式：").append(switch (String.valueOf(o.shippingMethod())) {
+              case "SF" -> "顺丰速运";
+              case "ZTO" -> "中通快递";
+              case "FREE" -> "免运费";
+              default -> "未记录";
+          }).append("</div>");
+        ShippingAddress address = o.shippingAddress();
+        if (address != null) {
+            sb.append("<p>收货人：").append(htmlEscape(address.name())).append("　")
+              .append(htmlEscape(address.phone())).append("</p><p>收货地址：")
+              .append(htmlEscape(address.province())).append(htmlEscape(address.city()))
+              .append(htmlEscape(address.district())).append(htmlEscape(address.detail())).append("</p>");
+        } else {
+            sb.append("<p>此订单未记录收货地址，请先与买家核实。</p>");
+        }
+        if (o.remark() != null) sb.append("<p>订单备注：").append(htmlEscape(o.remark())).append("</p>");
+        sb.append("<table><thead><tr><th>#</th><th>商品</th><th class=\"right\">单价</th>")
           .append("<th class=\"right\">数量</th><th class=\"right\">小计</th></tr></thead><tbody>");
         int i = 1;
         for (var it : o.items()) {
@@ -793,10 +980,16 @@ public class OrderService {
               .append("<td class=\"right\">¥ ").append(it.subtotal().toPlainString()).append("</td>")
               .append("</tr>");
         }
-        sb.append("</tbody><tfoot><tr><th colspan=\"4\" class=\"right\">合计</th>")
+        sb.append("</tbody><tfoot>");
+        if (o.subtotal().signum() > 0) {
+            sb.append("<tr><td colspan=\"5\" class=\"right\">商品 ¥ ").append(o.subtotal().toPlainString())
+              .append("　运费 ¥ ").append(o.shippingFee().toPlainString())
+              .append("　优惠 ¥ ").append(o.discount().toPlainString()).append("</td></tr>");
+        }
+        sb.append("<tr><th colspan=\"4\" class=\"right\">合计</th>")
           .append("<th class=\"right\">¥ ").append(o.totalAmount().toPlainString()).append("</th></tr></tfoot>")
           .append("</table>")
-          .append("<div class=\"no-print\"><button onclick=\"window.print()\">打印 / 另存为 PDF</button></div>")
+          .append("<p class=\"no-print\">使用浏览器打印功能（Ctrl+P 或 ⌘+P）打印或另存为 PDF。</p>")
           .append("</body></html>");
         return sb.toString();
     }
@@ -819,29 +1012,22 @@ public class OrderService {
                 .orElseThrow(() -> new NotFoundException("订单不存在:" + orderId));
     }
 
-    private Order persistAndReturn(Order o) {
-        OrderDocument saved = orders.save(OrderMapper.toDocument(o));
-        return OrderMapper.toDomain(saved);
+    private void restoreStock(List<OrderItem> items) {
+        for (OrderItem item : items) {
+            if (products.restoreStock(item.productId(), item.quantity()) == 0) {
+                if (transactions.enabled()) throw new DomainException("商品记录不存在，无法恢复库存，请联系商家");
+                meterRegistry.counter("orders.stock.restore.missing").increment();
+            }
+        }
     }
 
-    private Product productDecrementOrThrow(String productId, int qty) {
-        var doc = products.findById(productId)
-                .orElseThrow(() -> new DomainException("商品不存在:" + productId));
-        int newStock = doc.getStock() - qty;
-        if (newStock < 0) {
-            throw new DomainException("库存不足:" + doc.getName());
+    private OrderResponse persistStatus(Order previous, Order next) {
+        if (orders.updateStatusIfCurrent(previous.id(), previous.status().code(), next.status().code(),
+                next.cancelReason(), next.updatedAt()) != 1) {
+            throw new DomainException("订单状态已变更，请刷新后再试");
         }
-        doc.setStock(newStock);
-        if (newStock == 0 && doc.getStatus() == com.seafood.product.domain.ProductStatus.ACTIVE) {
-            doc.setStatus(com.seafood.product.domain.ProductStatus.OUT_OF_STOCK);
-        }
-        products.save(doc);
-        return new Product(
-                doc.getId(), doc.getName(), doc.getDescription(), doc.getPrice(), doc.getStock(),
-                com.seafood.product.domain.ProductCategory.of(doc.getCategory()),
-                doc.getImageUrl(), doc.getStatus(), doc.getCreatedAt(), Instant.now());
+        return OrderResponse.from(next);
     }
-
 
     private static Role currentRole() {
         var auth = SecurityContextHolder.getContext().getAuthentication();

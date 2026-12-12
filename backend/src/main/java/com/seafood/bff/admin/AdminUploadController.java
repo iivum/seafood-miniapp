@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
@@ -80,6 +81,16 @@ public class AdminUploadController {
         if (files.length > 9) {
             throw new DomainException("单次最多上传 9 个文件");
         }
+        // 先验证整批文件，避免其中一张不合法时留下前几张孤立图片。
+        for (MultipartFile file : files) {
+            if (file.isEmpty()) throw new DomainException("图片文件为空");
+            if (file.getSize() > MAX_FILE_SIZE) throw new MaxUploadSizeExceededException(MAX_FILE_SIZE);
+            String mime = file.getContentType();
+            if (mime == null || !ALLOWED_MIME.contains(mime.toLowerCase(java.util.Locale.ROOT))) {
+                throw new DomainException("仅支持 JPG、PNG 和 WebP 图片");
+            }
+        }
+
         // 按 yyyy/MM 分目录(UTC,简化时区;Sprint 4 接 OSS 时改 region 本地时间)
         String subDir = YYYY_MM.format(Instant.now());
         Path dir = uploadRoot.resolve(subDir).normalize();
@@ -94,34 +105,32 @@ public class AdminUploadController {
         }
 
         List<UploadResponse.UploadedFile> uploaded = new ArrayList<>(files.length);
-        for (MultipartFile f : files) {
-            if (f.isEmpty()) {
-                throw new DomainException("文件为空:" + f.getOriginalFilename());
+        List<Path> targets = new ArrayList<>(files.length);
+        try {
+            for (MultipartFile file : files) {
+                String mime = file.getContentType();
+                String name = UUID.randomUUID() + "." + extFromMime(mime);
+                Path target = dir.resolve(name);
+                targets.add(target);
+                file.transferTo(target);
+                String url = "/api/static/uploads/" + subDir + "/" + name;
+                uploaded.add(new UploadResponse.UploadedFile(url, file.getSize(), mime));
             }
-            if (f.getSize() > MAX_FILE_SIZE) {
-                throw new DomainException("文件超过 5MB 上限:" + f.getOriginalFilename());
+        } catch (IOException | IllegalStateException failure) {
+            for (Path target : targets) {
+                try {
+                    Files.deleteIfExists(target);
+                } catch (IOException cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                }
             }
-            String mime = f.getContentType();
-            if (mime == null || !ALLOWED_MIME.contains(mime.toLowerCase())) {
-                throw new DomainException("不支持的图片类型:" + mime
-                        + ";仅允许 jpeg/png/webp");
-            }
-            String ext = extFromMime(mime);
-            String name = UUID.randomUUID() + "." + ext;
-            Path target = dir.resolve(name);
-            try {
-                f.transferTo(target);
-            } catch (IOException e) {
-                throw new IllegalStateException("写入文件失败:" + target, e);
-            }
-            String url = "/api/static/uploads/" + subDir + "/" + name;
-            uploaded.add(new UploadResponse.UploadedFile(url, f.getSize(), mime));
+            throw new IllegalStateException("写入商品图片失败", failure);
         }
         return ResponseEntity.ok(new UploadResponse(uploaded));
     }
 
     private static String extFromMime(String mime) {
-        return switch (mime.toLowerCase()) {
+        return switch (mime.toLowerCase(java.util.Locale.ROOT)) {
             case "image/jpeg", "image/jpg" -> "jpg";
             case "image/png" -> "png";
             case "image/webp" -> "webp";

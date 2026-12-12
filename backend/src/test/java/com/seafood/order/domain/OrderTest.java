@@ -63,7 +63,7 @@ class OrderTest {
         Order s = sample().markPaid(t0).markShipped(t0);
         assertThatThrownBy(() -> s.cancel("晚了", Instant.now()))
                 .isInstanceOf(DomainException.class)
-                .hasMessageContaining("PENDING/PAID");
+                .hasMessageContaining("仅待付款订单可取消");
     }
 
     @Test

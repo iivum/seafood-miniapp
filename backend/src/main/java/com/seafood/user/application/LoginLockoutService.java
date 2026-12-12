@@ -23,7 +23,7 @@ import java.util.List;
  * <p>计数语义:
  * <ul>
  *   <li>{@code recordFailure}:写一条 {@code success=false} 记录到 login_attempts,触发 Micrometer 计数</li>
- *   <li>{@code recordSuccess}:写一条 {@code success=true} 记录 + 重置失败次数(TTL 自动清掉旧的)</li>
+ *   <li>{@code recordSuccess}:写一条 {@code success=true} 记录，不计入失败次数</li>
  *   <li>{@code isIpLocked / isAccountLocked}:过去 15 分钟内失败 ≥ 3 视为锁</li>
  * </ul>
  */
@@ -32,8 +32,6 @@ public class LoginLockoutService {
 
     /** 失败次数阈值 */
     public static final int FAILURE_THRESHOLD = 3;
-    /** 锁定时长 15 分钟(秒) */
-    public static final long LOCKOUT_DURATION_SECONDS = 900L;
     /** 滚动窗口 15 分钟 */
     public static final long WINDOW_SECONDS = 900L;
 
@@ -104,11 +102,12 @@ public class LoginLockoutService {
     }
 
     private Instant earliestLockUntil(List<LoginAttemptDocument> records) {
-        // 锁定直到第 (threshold) 次失败 + 15 分钟
-        if (records.size() < FAILURE_THRESHOLD) return null;
-        // 倒序拿第 N 条 = 第 (threshold) 个失败
-        Instant trigger = records.get(FAILURE_THRESHOLD - 1).getTs();
-        return trigger.plusSeconds(LOCKOUT_DURATION_SECONDS);
+        // 按时间倒序，只有失败记录参与滑动窗口。第 N 次失败移出后才允许再次尝试。
+        return records.stream().filter(record -> !record.isSuccess())
+                .skip(FAILURE_THRESHOLD - 1L)
+                .findFirst()
+                .map(record -> record.getTs().plusSeconds(WINDOW_SECONDS))
+                .orElse(null);
     }
 
     public record LockoutState(boolean locked, Instant until, String scope) {}

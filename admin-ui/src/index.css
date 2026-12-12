@@ -32,3 +32,55 @@
     scrollbar-width: thin;
   }
 }
+
+/* 小屏复用同一组表格控件，避免横滑查找金额、状态和行操作。 */
+@media (max-width: 1279px) {
+  .admin-records,
+  .admin-records tbody,
+  .admin-records thead,
+  .admin-records thead tr {
+    display: block;
+  }
+
+  .admin-records {
+    white-space: normal;
+  }
+
+  .admin-records th:not(.selection-column) {
+    display: none;
+  }
+
+  .admin-records .selection-column {
+    @apply flex h-10 w-full items-center gap-2 px-4 text-left text-sm;
+  }
+
+  .admin-records tbody tr {
+    @apply grid items-center gap-x-3 gap-y-2 p-4;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .admin-records.selectable tbody tr {
+    grid-template-columns: 1rem minmax(0, 1fr) auto;
+  }
+
+  .admin-records td {
+    @apply min-w-0 max-w-none p-0 text-sm;
+    overflow-wrap: anywhere;
+  }
+
+  .admin-records td[colspan] {
+    grid-column: 1 / -1;
+  }
+
+  .admin-records .record-name {
+    @apply font-medium text-fg;
+  }
+
+  .admin-records .record-amount {
+    @apply text-right text-base font-semibold tabular-nums;
+  }
+
+  .admin-records .record-meta {
+    @apply text-xs text-muted;
+  }
+}

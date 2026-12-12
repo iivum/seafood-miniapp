@@ -1,5 +1,6 @@
 package com.seafood.user.infra;
 
+import org.springframework.data.annotation.AccessType;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.index.CompoundIndex;
 import org.springframework.data.mongodb.core.mapping.Document;
@@ -37,6 +38,7 @@ public class LoginAttemptDocument {
     private String account;
 
     @Field("success")
+    @AccessType(AccessType.Type.PROPERTY)
     private boolean success;
 
     @Field("ts")

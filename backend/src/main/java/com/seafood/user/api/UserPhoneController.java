@@ -8,6 +8,7 @@ import jakarta.validation.Valid;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -31,5 +32,13 @@ public class UserPhoneController {
     public UserResponse bindPhone(@Valid @RequestBody PhoneBindRequest req,
                                   @AuthenticationPrincipal UserPrincipal me) {
         return users.bindPhone(me.getId(), req.code(), me);
+    }
+
+    /** 微信 wx.request 支持 POST，保留原客户端使用的 PATCH 路由及相同的校验和授权。 */
+    @PostMapping("/phone")
+    @PreAuthorize("isAuthenticated()")
+    public UserResponse bindPhoneFromMiniProgram(@Valid @RequestBody PhoneBindRequest req,
+                                                @AuthenticationPrincipal UserPrincipal me) {
+        return bindPhone(req, me);
     }
 }
