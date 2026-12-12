@@ -124,18 +124,17 @@ class AuthStore {
     }
   }
   async logout() {
-    try {
-      await request({
-        url: '/auth/logout',
-        method: 'POST',
-        needAuth: true,
-        skipRefresh: true,
-        timeout: 5000,
-      })
-    } catch {}
+    // 先用当前凭据发出注销请求，立即结束本地会话，避免旧响应清除新登录。
+    const pending = request({
+      url: '/auth/logout',
+      method: 'POST',
+      needAuth: true,
+      skipRefresh: true,
+      timeout: 5000,
+    })
     tokenStorage.clear()
-    tokenStorage.setUser(null)
     this._setState({ user: null, isAuthenticated: false, lastError: null })
+    await pending.catch(() => {})
   }
 }
 const authStore = new AuthStore()

@@ -30,18 +30,28 @@ type Options = {
   skipRefresh?: boolean
   timeout?: number
 }
+// 登录和退出会更换会话，令牌续期只更新当前会话的凭据。
+type Session = { refreshing?: Promise<void> }
+let currentSession: Session = {}
+
+function storeTokens(access: string, refresh: string) {
+  uni.setStorageSync('accessToken', access)
+  uni.setStorageSync('refreshToken', refresh)
+}
+
 export const tokenStorage = {
   getAccessToken: () => uni.getStorageSync('accessToken') as string,
   getRefreshToken: () => uni.getStorageSync('refreshToken') as string,
   setTokens(access: string, refresh: string) {
-    uni.setStorageSync('accessToken', access)
-    uni.setStorageSync('refreshToken', refresh)
+    currentSession = {}
+    storeTokens(access, refresh)
   },
   setUser(user: unknown) {
     if (user) uni.setStorageSync('userInfo', user)
     else uni.removeStorageSync('userInfo')
   },
   clear() {
+    currentSession = {}
     for (const key of ['accessToken', 'refreshToken', 'userInfo']) uni.removeStorageSync(key)
   },
 }
@@ -91,60 +101,69 @@ async function send({ url, method = 'GET', data, timeout = 30000 }: Options, tok
   )
 }
 
-// 同一登录会话的并发请求共享刷新，退出后丢弃迟到的响应。
-let refreshing: { token: string; task: Promise<string> } | undefined
-function refresh(token: string) {
-  if (refreshing?.token === token) return refreshing.task
-  const task = send({
+function checkSession(session: Session) {
+  if (currentSession !== session) throw new ApiError('登录状态已更新', 0, 'SESSION_CHANGED')
+}
+
+function refresh(session: Session, token: string) {
+  if (session.refreshing) return session.refreshing
+  session.refreshing = send({
     url: '/auth/refresh',
     method: 'POST',
     data: { refreshToken: token },
     timeout: 10000,
   })
     .then((value) => {
+      checkSession(session)
       const pair = value as { accessToken?: string; refreshToken?: string }
       if (!pair?.accessToken || !pair.refreshToken)
         throw new ApiError('登录已失效', 401, 'TOKEN_INVALID')
       if (tokenStorage.getRefreshToken() !== token)
         throw new ApiError('登录状态已更新', 0, 'SESSION_CHANGED')
-      tokenStorage.setTokens(pair.accessToken, pair.refreshToken)
-      return pair.accessToken
+      storeTokens(pair.accessToken, pair.refreshToken)
     })
     .finally(() => {
-      if (refreshing?.token === token) refreshing = undefined
+      session.refreshing = undefined
     })
-  refreshing = { token, task }
-  return task
+  return session.refreshing
 }
 
 export async function request(options: Options) {
+  const session = currentSession
   const access = options.needAuth ? tokenStorage.getAccessToken() : undefined
-  const token = tokenStorage.getRefreshToken()
+  const token = options.needAuth ? tokenStorage.getRefreshToken() : undefined
+  const run = async (credential?: string) => {
+    const result = await send(options, credential)
+    if (options.needAuth) checkSession(session)
+    return result
+  }
   try {
-    return await send(options, access)
+    return await run(access)
   } catch (err) {
+    if (options.needAuth) checkSession(session)
     if (!(err instanceof ApiError) || err.statusCode !== 401 || !access || options.skipRefresh)
       throw err
-    if (access !== tokenStorage.getAccessToken()) throw err
-    let next: string
-    try {
-      if (!token || ['TOKEN_INVALID', 'TOKEN_REUSED'].includes(err.code)) throw err
-      next = await refresh(token)
-    } catch (failure) {
-      if (
-        failure instanceof ApiError &&
-        failure.statusCode === 401 &&
-        tokenStorage.getAccessToken() === access
-      ) {
-        tokenStorage.clear()
-        onAuthFailure(failure.code)
+    // 迟到的 401 可能发生在同会话的另一个请求已经完成刷新之后。
+    if (access === tokenStorage.getAccessToken() && token === tokenStorage.getRefreshToken()) {
+      try {
+        if (!token || ['TOKEN_INVALID', 'TOKEN_REUSED'].includes(err.code)) throw err
+        await refresh(session, token)
+      } catch (failure) {
+        checkSession(session)
+        if (failure instanceof ApiError && failure.statusCode === 401) {
+          tokenStorage.clear()
+          onAuthFailure(failure.code)
+        }
+        throw failure
       }
-      throw failure
     }
-    if (next !== tokenStorage.getAccessToken()) throw err
+    checkSession(session)
+    const next = tokenStorage.getAccessToken()
+    if (!next) throw err
     try {
-      return await send(options, next)
+      return await run(next)
     } catch (retry) {
+      checkSession(session)
       if (
         retry instanceof ApiError &&
         retry.statusCode === 401 &&
